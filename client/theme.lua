@@ -20,9 +20,6 @@ MtaSpeedoTheme = {
         scaleMin = 0.8,
         scaleMax = 1.3,
         fadeMs = 180,
-        rightOffset = 24,
-        bottomOffset = 24,
-        rpmCells = 18,
     },
 }
 
