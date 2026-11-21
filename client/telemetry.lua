@@ -3,8 +3,11 @@ MtaSpeedoTelemetry = {}
 local floor = math.floor
 local max = math.max
 local min = math.min
+local abs = math.abs
 local sqrt = math.sqrt
 local sin = math.sin
+local cos = math.cos
+local rad = math.rad
 local exp = math.exp
 
 local smoothedRpm = 0
@@ -41,9 +44,19 @@ local vehicleDataCache = {
 local wheelsData = { 0, 0, 0, 0 }
 
 local telemetryData = {
+    category = "auto",
+    vType = "Automobile",
     isCompact = false,
     isHidden = false,
+    hasTurnSignals = true,
+    wheelCount = 4,
+    hasRetractableGear = false,
+    landingGearDown = true,
     speedKmh = 0,
+    knots = 0,
+    altitudeM = 0,
+    verticalSpeedMps = 0,
+    headingDeg = 0,
     rpm = 0,
     rpmRatio = 0,
     gearText = "N",
@@ -106,6 +119,25 @@ local function resolveThresholdTone(pct, criticalLimit, warnLimit)
     return "ok"
 end
 
+local function classifyVehicleProfile(model, vType)
+    if (Config.CompactBicycleModels and Config.CompactBicycleModels[model] == true) or vType == "BMX" then
+        return "bicycle", 0, false
+    end
+    if vType == "Bike" then
+        return "moto", 2, true
+    end
+    if vType == "Quad" then
+        return "quad", 4, true
+    end
+    if vType == "Helicopter" or vType == "Plane" then
+        return "air", 0, false
+    end
+    if vType == "Boat" or model == 539 then
+        return "boat", 0, false
+    end
+    return "auto", 4, true
+end
+
 local function readBaseOdometerFromVehicle(vehicle)
     if not isElement(vehicle) then
         return 0
@@ -153,13 +185,13 @@ function MtaSpeedoTelemetry.getPlayerFlags()
     return playerFlags
 end
 
-local function computeRawSpeedKmh(vehicle, isCompact)
+local function computeRawSpeedAndKinematics(vehicle, isCompact)
     if not isElement(vehicle) then
-        return 0
+        return 0, 0, 0, 0
     end
     local vx, vy, vz = getElementVelocity(vehicle)
     if not vx then
-        return 0
+        return 0, 0, 0, 0
     end
     if isCompact == nil then
         local model = getElementModel(vehicle)
@@ -168,7 +200,18 @@ local function computeRawSpeedKmh(vehicle, isCompact)
     end
     local hudCfg = Config.HUD or {}
     local factor = isCompact and (hudCfg.bicycleSpeedFactor or 88.0) or (hudCfg.speedUnitFactor or 187.5)
-    return sqrt(vx * vx + vy * vy + vz * vz) * factor
+    local speedKmh = sqrt(vx * vx + vy * vy + vz * vz) * factor
+    return speedKmh, vx, vy, vz
+end
+
+local function computeForwardDot(vehicle, vx, vy)
+    local _, _, rz = getElementRotation(vehicle)
+    local r = rad(rz or 0)
+    local fwdX = -sin(r)
+    local fwdY = cos(r)
+    local degHeading = (360 - (rz or 0)) % 360
+    if degHeading < 0 then degHeading = degHeading + 360 end
+    return (vx * fwdX + vy * fwdY), floor(degHeading + 0.5) % 360
 end
 
 local function refreshVehicleHandlingState(vehicle, st, now)
@@ -219,6 +262,32 @@ local function computeIdleOrRevRpm(idleRpm, maxRpm, accel, brake, now)
     return idleRpm + sin(now / 150) * 28
 end
 
+local function computeAircraftRpm(vehicle, speedKmh, vz, maxRpm, now)
+    local onGround = isVehicleOnGround(vehicle)
+    local accel = getPedControlState(localPlayer, "accelerate")
+    local brake = getPedControlState(localPlayer, "brake_reverse")
+    if onGround and speedKmh < 3.0 and not accel then
+        return maxRpm * 0.34 + sin(now / 120) * 35
+    end
+    local speedFrac = MtaSpeedoUi.clamp(speedKmh / 240.0, 0, 1)
+    local climbBoost = MtaSpeedoUi.clamp((vz or 0) * 1.4, -0.08, 0.16)
+    local throttleBoost = accel and 0.14 or (brake and -0.08 or 0.0)
+    local loadFrac = MtaSpeedoUi.clamp(0.62 + speedFrac * 0.22 + climbBoost + throttleBoost, 0.36, 0.94)
+    return maxRpm * loadFrac + sin(now / 70) * 30
+end
+
+local function computeMarineRpm(speedKmh, idleRpm, maxRpm, now)
+    local accel = getPedControlState(localPlayer, "accelerate")
+    local reverse = getPedControlState(localPlayer, "brake_reverse")
+    if speedKmh < 1.2 and not accel and not reverse then
+        return idleRpm + sin(now / 140) * 25
+    end
+    local speedFrac = MtaSpeedoUi.clamp(speedKmh / 145.0, 0, 1)
+    local throttleBoost = (accel or reverse) and 0.16 or -0.06
+    local loadFrac = MtaSpeedoUi.clamp(0.24 + (speedFrac ^ 0.82) * 0.62 + throttleBoost, 0.14, 0.93)
+    return idleRpm + (maxRpm - idleRpm) * loadFrac + sin(now / 65) * 24
+end
+
 local function recordGearTransition(st, effectiveGear, speedKmh, idleRpm, maxRpm)
     if effectiveGear == lastGear then
         return
@@ -238,13 +307,21 @@ local function recordGearTransition(st, effectiveGear, speedKmh, idleRpm, maxRpm
     lastGear = effectiveGear
 end
 
-local function computeTargetRpm(vehicle, speedKmh, gearNum, engineOn, isCompact, now)
-    if not engineOn or isCompact then
+local function computeTargetRpm(vehicle, category, speedKmh, vz, gearNum, engineOn, now)
+    if not engineOn or category == "bicycle" then
         return 0
     end
     local hudCfg = Config.HUD
     local idleRpm = hudCfg.idleRpm or 720
     local maxRpm = hudCfg.maxRpm or 9000
+
+    if category == "air" then
+        return computeAircraftRpm(vehicle, speedKmh, vz, maxRpm, now)
+    end
+    if category == "boat" then
+        return computeMarineRpm(speedKmh, idleRpm, maxRpm, now)
+    end
+
     local accel = getPedControlState(localPlayer, "accelerate")
     local brake = getPedControlState(localPlayer, "brake_reverse") or getPedControlState(localPlayer, "handbrake")
 
@@ -291,14 +368,14 @@ local function computeTargetRpm(vehicle, speedKmh, gearNum, engineOn, isCompact,
     return idleRpm + (maxRpm - idleRpm) * MtaSpeedoUi.clamp(curved, 0.12, 0.94)
 end
 
-local function updateSessionDistance(vehicle)
+local function updateSessionDistanceAndAltitude(vehicle)
     local vx, vy, vz = getElementPosition(vehicle)
     if not vx then
-        return 0
+        return 0, 0
     end
     if not lastPosX then
         lastPosX, lastPosY, lastPosZ = vx, vy, vz
-        return vehicleDataCache.baseOdometerKm + (sessionKmByVehicle[vehicle] or 0)
+        return vehicleDataCache.baseOdometerKm + (sessionKmByVehicle[vehicle] or 0), max(0, floor(vz + 0.5))
     end
     local dx = vx - lastPosX
     local dy = vy - lastPosY
@@ -308,12 +385,54 @@ local function updateSessionDistance(vehicle)
         sessionKmByVehicle[vehicle] = (sessionKmByVehicle[vehicle] or 0) + (sqrt(distSq) / 1000.0)
     end
     lastPosX, lastPosY, lastPosZ = vx, vy, vz
-    return vehicleDataCache.baseOdometerKm + (sessionKmByVehicle[vehicle] or 0)
+    return vehicleDataCache.baseOdometerKm + (sessionKmByVehicle[vehicle] or 0), max(0, floor(vz + 0.5))
 end
 
-local function resolveGearBadge(isCompact, speedKmh, rawGear, rpmRatio, redlineRatio)
-    if isCompact then
+local function resolveAirBadge(vehicle, vType, engineOn, speedKmh, fwdDot, hasRetractableGear, landingGearDown)
+    if not engineOn then
+        return "OFF", "inkDim"
+    end
+    local onGround = isVehicleOnGround(vehicle)
+    if vType == "Helicopter" then
+        if onGround and speedKmh < 6.0 then
+            return "GND", "inkDim"
+        end
+        if speedKmh < 28.0 then
+            return "HOV", "brass"
+        end
+        return "FLT", "ok"
+    end
+    if onGround then
+        if speedKmh >= 2.0 and fwdDot < -0.01 then
+            return "REV", "signal"
+        end
+        return "GND", "inkDim"
+    end
+    if hasRetractableGear then
+        return landingGearDown and "DN" or "UP", landingGearDown and "brass" or "ok"
+    end
+    return "FLT", "ok"
+end
+
+local function resolveBoatBadge(engineOn, speedKmh, fwdDot, rawGear)
+    if not engineOn or speedKmh < 1.2 then
+        return "N", "inkDim"
+    end
+    if rawGear == 0 or fwdDot < -0.015 then
+        return "REV", "signal"
+    end
+    return "FWD", "brass"
+end
+
+local function resolveGearBadge(vehicle, category, vType, engineOn, speedKmh, fwdDot, rawGear, rpmRatio, redlineRatio)
+    if category == "bicycle" then
         return "B", "brass"
+    end
+    if category == "air" then
+        return resolveAirBadge(vehicle, vType, engineOn, speedKmh, fwdDot, telemetryData.hasRetractableGear, telemetryData.landingGearDown)
+    end
+    if category == "boat" then
+        return resolveBoatBadge(engineOn, speedKmh, fwdDot, rawGear)
     end
     if speedKmh < 1.0 then
         return "N", "inkDim"
@@ -332,10 +451,18 @@ local function onVehicleChanged(vehicle)
     lastPosX, lastPosY, lastPosZ = getElementPosition(vehicle)
     lastMechTick = 0
     syncVehicleElementData(vehicle)
+
     local model = getElementModel(vehicle)
     local vType = getVehicleType(vehicle) or "Automobile"
-    telemetryData.isCompact = (Config.CompactBicycleModels and Config.CompactBicycleModels[model] == true) or vType == "BMX"
+    local category, wheelCount, hasTurnSignals = classifyVehicleProfile(model, vType)
+
+    telemetryData.category = category
+    telemetryData.vType = vType
+    telemetryData.isCompact = (category == "bicycle")
     telemetryData.isHidden = Config.HiddenVehicleTypes and Config.HiddenVehicleTypes[vType] == true or false
+    telemetryData.wheelCount = wheelCount
+    telemetryData.hasTurnSignals = hasTurnSignals
+    telemetryData.hasRetractableGear = (vType == "Plane") and (Config.RetractableGearModels and Config.RetractableGearModels[model] == true) or false
     telemetryData.seatbeltSupported = Config.SeatbeltVehicleTypes and Config.SeatbeltVehicleTypes[vType] == true or false
     telemetryData.hasWindows = not (Config.WindowlessVehicleTypes[vType] or Config.WindowlessModels[model])
 end
@@ -352,23 +479,35 @@ local function refreshMechanicalTelemetry(vehicle, now)
     telemetryData.enginePct = enginePct
     telemetryData.engineTone = resolveThresholdTone(enginePct, hudCfg.engineCriticalPct or 25, hudCfg.engineWarnPct or 55)
 
-    local nosUpgrade = getVehicleUpgradeOnSlot(vehicle, 8)
-    local nosInstalled = (nosUpgrade == 1008 or nosUpgrade == 1009 or nosUpgrade == 1010)
-    telemetryData.nosInstalled = nosInstalled
-    if nosInstalled then
-        local lvl = type(getVehicleNitroLevel) == "function" and tonumber(getVehicleNitroLevel(vehicle)) or 0
-        telemetryData.nosPct = floor(MtaSpeedoUi.clamp((lvl or 0) * 100, 0, 100) + 0.5)
-        telemetryData.nosActive = type(isVehicleNitroActivated) == "function" and isVehicleNitroActivated(vehicle) == true or false
+    if telemetryData.category == "auto" or telemetryData.category == "moto" or telemetryData.category == "quad" then
+        local nosUpgrade = getVehicleUpgradeOnSlot(vehicle, 8)
+        local nosInstalled = (nosUpgrade == 1008 or nosUpgrade == 1009 or nosUpgrade == 1010)
+        telemetryData.nosInstalled = nosInstalled
+        if nosInstalled then
+            local lvl = type(getVehicleNitroLevel) == "function" and tonumber(getVehicleNitroLevel(vehicle)) or 0
+            telemetryData.nosPct = floor(MtaSpeedoUi.clamp((lvl or 0) * 100, 0, 100) + 0.5)
+            telemetryData.nosActive = type(isVehicleNitroActivated) == "function" and isVehicleNitroActivated(vehicle) == true or false
+        else
+            telemetryData.nosPct = 0
+            telemetryData.nosActive = false
+        end
     else
+        telemetryData.nosInstalled = false
         telemetryData.nosPct = 0
         telemetryData.nosActive = false
     end
 
-    local fl, rl, fr, rr = getVehicleWheelStates(vehicle)
-    wheelsData[1] = fl or 0
-    wheelsData[2] = rl or 0
-    wheelsData[3] = fr or 0
-    wheelsData[4] = rr or 0
+    if telemetryData.wheelCount > 0 then
+        local fl, rl, fr, rr = getVehicleWheelStates(vehicle)
+        wheelsData[1] = fl or 0
+        wheelsData[2] = rl or 0
+        wheelsData[3] = fr or 0
+        wheelsData[4] = rr or 0
+    end
+
+    if telemetryData.hasRetractableGear and type(isVehicleLandingGearDown) == "function" then
+        telemetryData.landingGearDown = isVehicleLandingGearDown(vehicle) == true
+    end
 
     telemetryData.lightsOn = (getVehicleOverrideLights(vehicle) == 2)
     telemetryData.locked = isVehicleLocked(vehicle) or vehicleDataCache.customLocked
@@ -388,12 +527,14 @@ function MtaSpeedoTelemetry.sample(vehicle, now)
         onVehicleChanged(vehicle)
     end
 
+    local category = telemetryData.category
     local isCompact = telemetryData.isCompact
-    local speedKmh = computeRawSpeedKmh(vehicle, isCompact)
+    local speedKmh, vx, vy, vz = computeRawSpeedAndKinematics(vehicle, isCompact)
+    local fwdDot, headingDeg = computeForwardDot(vehicle, vx, vy)
     local rawGear = getVehicleCurrentGear(vehicle) or 0
     local engineOn = isCompact or (getVehicleEngineState(vehicle) == true)
 
-    local targetRpm = computeTargetRpm(vehicle, speedKmh, rawGear, engineOn, isCompact, now)
+    local targetRpm = computeTargetRpm(vehicle, category, speedKmh, vz, rawGear, engineOn, now)
     local alpha = 1.0 - exp(-dt * 14.0)
     smoothedRpm = MtaSpeedoUi.lerp(smoothedRpm, targetRpm, alpha)
     if smoothedRpm < 15 then
@@ -403,12 +544,19 @@ function MtaSpeedoTelemetry.sample(vehicle, now)
     local hudCfg = Config.HUD
     local maxRpm = hudCfg.maxRpm or 9000
     local rpmRatio = MtaSpeedoUi.clamp(smoothedRpm / maxRpm, 0, 1)
-    local gearText, gearTone = resolveGearBadge(isCompact, speedKmh, rawGear, rpmRatio, hudCfg.redlineRatio or 0.88)
 
     refreshMechanicalTelemetry(vehicle, now)
 
+    local gearText, gearTone = resolveGearBadge(vehicle, category, telemetryData.vType, engineOn, speedKmh, fwdDot, rawGear, rpmRatio, hudCfg.redlineRatio or 0.88)
+    local odoKm, altM = updateSessionDistanceAndAltitude(vehicle)
     local fuelPct = vehicleDataCache.fuel
+    local knotsFactor = hudCfg.knotsFactor or 0.539957
+
     telemetryData.speedKmh = floor(speedKmh + 0.5)
+    telemetryData.knots = floor(speedKmh * knotsFactor + 0.5)
+    telemetryData.altitudeM = altM
+    telemetryData.verticalSpeedMps = (vz or 0) * 50.0
+    telemetryData.headingDeg = headingDeg
     telemetryData.rpm = floor(smoothedRpm + 0.5)
     telemetryData.rpmRatio = rpmRatio
     telemetryData.gearText = gearText
@@ -418,16 +566,17 @@ function MtaSpeedoTelemetry.sample(vehicle, now)
     telemetryData.fuelTone = resolveThresholdTone(fuelPct, hudCfg.lowFuelCriticalPct or 12, hudCfg.lowFuelWarnPct or 25)
     telemetryData.seatbeltFastened = telemetryData.seatbeltSupported and playerFlags.seatbelt or false
     telemetryData.handbrake = vehicleDataCache.handbrake or isElementFrozen(vehicle) or getPedControlState(localPlayer, "handbrake")
-    telemetryData.turnLeft = vehicleDataCache.turnLeft
-    telemetryData.turnRight = vehicleDataCache.turnRight
-    telemetryData.odometerKm = updateSessionDistance(vehicle)
+    telemetryData.turnLeft = telemetryData.hasTurnSignals and vehicleDataCache.turnLeft or false
+    telemetryData.turnRight = telemetryData.hasTurnSignals and vehicleDataCache.turnRight or false
+    telemetryData.odometerKm = odoKm
 
     return telemetryData
 end
 
 function getVehicleSpeed(veh)
     local target = isElement(veh) and veh or getPedOccupiedVehicle(localPlayer)
-    return floor(computeRawSpeedKmh(target) + 0.5)
+    local speedKmh = computeRawSpeedAndKinematics(target)
+    return floor(speedKmh + 0.5)
 end
 
 function getVehicleRPM(veh)
@@ -439,10 +588,13 @@ function getVehicleRPM(veh)
     if target == currentVeh and (getTickCount() - lastSampleTick) < 120 then
         return floor(smoothedRpm + 0.5)
     end
-    local speedKmh = computeRawSpeedKmh(target)
+    local model = getElementModel(target)
+    local vType = getVehicleType(target) or "Automobile"
+    local category = classifyVehicleProfile(model, vType)
+    local speedKmh, _, _, vz = computeRawSpeedAndKinematics(target, category == "bicycle")
     local rawGear = getVehicleCurrentGear(target) or 0
     local engineOn = getVehicleEngineState(target) == true
-    return floor(computeTargetRpm(target, speedKmh, rawGear, engineOn, false, getTickCount()) + 0.5)
+    return floor(computeTargetRpm(target, category, speedKmh, vz, rawGear, engineOn, getTickCount()) + 0.5)
 end
 
 addEventHandler("onClientResourceStart", resourceRoot, function()

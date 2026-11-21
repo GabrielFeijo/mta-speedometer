@@ -17,6 +17,7 @@ Config = {
         rpmCells = 18,              -- Quantidade de células no tacômetro linear
         speedUnitFactor = 187.5,    -- Conversão velocidade MTA -> km/h para veículos motorizados
         bicycleSpeedFactor = 88.0,  -- Conversão realista para bicicletas (~22 km/h cruzeiro, ~38 km/h sprint)
+        knotsFactor = 0.539957,     -- Conversão km/h -> nós náuticos (KTS) para embarcações
         idleRpm = 720,              -- RPM de marcha lenta com motor ligado
         maxRpm = 9000,              -- Teto da escala de RPM
         powerBandRatio = 0.74,      -- Início da faixa brass no tacômetro (0..1)
@@ -75,7 +76,20 @@ Config = {
 
     SeatbeltVehicleTypes = {
         Automobile = true,
+        Plane = true,
+        Helicopter = true,
+        Boat = true,
         ["Monster Truck"] = true,
+    },
+
+    RetractableGearModels = {
+        [476] = true,               -- Rustler
+        [511] = true,               -- Beagle
+        [519] = true,               -- Shamal
+        [520] = true,               -- Hydra
+        [553] = true,               -- Nevada
+        [577] = true,               -- AT-400
+        [592] = true,               -- Andromada
     },
 }
 
