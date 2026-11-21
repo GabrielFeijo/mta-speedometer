@@ -1,0 +1,36 @@
+<meta>
+    <info author="Gabriel Feijo" name="MTA Garage Night Speedometer" version="1.0.0" type="script" description="Cluster automotivo vetorial DX no design system Garage Night com telemetria completa" />
+    <oop>true</oop>
+    <min_mta_version client="1.5.9" server="1.5.9" />
+
+    <script src="config.lua" type="shared" cache="false" />
+    <script src="client/theme.lua" type="client" cache="false" />
+    <script src="client/ui_kit.lua" type="client" cache="false" />
+    <script src="client/fonts.lua" type="client" cache="false" />
+    <script src="client/icons.lua" type="client" cache="false" />
+    <script src="client/telemetry.lua" type="client" cache="false" />
+    <script src="client/hud.lua" type="client" cache="false" />
+    <script src="client/commands.lua" type="client" cache="false" />
+
+    <file src="assets/fonts/display.ttf" />
+    <file src="assets/fonts/display-medium.ttf" />
+    <file src="assets/fonts/ui.ttf" />
+    <file src="assets/fonts/mono.ttf" />
+
+    <file src="assets/icons/arrow.svg" />
+    <file src="assets/icons/belt.svg" />
+    <file src="assets/icons/brake.svg" />
+    <file src="assets/icons/engine.svg" />
+    <file src="assets/icons/fuel.svg" />
+    <file src="assets/icons/lights.svg" />
+    <file src="assets/icons/lock.svg" />
+    <file src="assets/icons/window.svg" />
+
+    <file src="assets/sounds/window.mp3" />
+
+    <export function="getVehicleSpeed" type="client" />
+    <export function="getVehicleRPM" type="client" />
+    <export function="showSpeedo" type="client" />
+    <export function="hideSpeedo" type="client" />
+    <export function="setSpeedoVisible" type="client" />
+</meta>
