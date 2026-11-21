@@ -1,5 +1,18 @@
+local WINDOW_INDICES = { 2, 3, 4, 5 }
+local hasWindowSound = fileExists("assets/sounds/window.mp3")
+local hasStarterSound = fileExists("assets/sounds/starter.mp3")
+
 local function notifyChat(msg)
     outputChatBox((Config.General.chatTag or "#D9482F[VEHICLE]#ECE8DC ") .. msg, 255, 255, 255, true)
+end
+
+local function isAnyVehicleWindowOpen(vehicle)
+    for i = 1, #WINDOW_INDICES do
+        if isVehicleWindowOpen(vehicle, WINDOW_INDICES[i]) then
+            return true
+        end
+    end
+    return false
 end
 
 local function toggleVehicleWindows()
@@ -20,13 +33,12 @@ local function toggleVehicleWindows()
         return
     end
 
-    local anyOpen = isVehicleWindowOpen(vehicle, 4) or isVehicleWindowOpen(vehicle, 2) or isVehicleWindowOpen(vehicle, 5) or isVehicleWindowOpen(vehicle, 3)
-    local nextState = not anyOpen
-    for _, win in ipairs({ 2, 3, 4, 5 }) do
-        setVehicleWindowOpen(vehicle, win, nextState)
+    local nextState = not isAnyVehicleWindowOpen(vehicle)
+    for i = 1, #WINDOW_INDICES do
+        setVehicleWindowOpen(vehicle, WINDOW_INDICES[i], nextState)
     end
 
-    if fileExists("assets/sounds/window.mp3") then
+    if hasWindowSound then
         local x, y, z = getElementPosition(vehicle)
         playSound3D("assets/sounds/window.mp3", x, y, z, false)
     end
@@ -46,7 +58,8 @@ end
 addEvent("playSoundPlayerVehicle", true)
 addEventHandler("playSoundPlayerVehicle", localPlayer, function()
     local vehicle = getPedOccupiedVehicle(localPlayer)
-    if isElement(vehicle) and getVehicleController(vehicle) == localPlayer and fileExists("assets/sounds/starter.mp3") then
-        playSound("assets/sounds/starter.mp3")
+    if not isElement(vehicle) or getVehicleController(vehicle) ~= localPlayer or not hasStarterSound then
+        return
     end
+    playSound("assets/sounds/starter.mp3")
 end)
