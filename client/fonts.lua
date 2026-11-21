@@ -2,6 +2,7 @@ MtaSpeedoFonts = {}
 
 local uiScale = (MtaSpeedoUi and MtaSpeedoUi.scale and MtaSpeedoUi.scale()) or 1.0
 local cache = {}
+local fontBundle = nil
 
 local function px(n, minV)
     return math.max(minV or 1, math.floor(n * uiScale + 0.5))
@@ -90,6 +91,23 @@ function MtaSpeedoFonts.preloadAll()
     for key in pairs(FONT_SPECS) do
         MtaSpeedoFonts.get(key)
     end
+    fontBundle = {
+        speedHuge = MtaSpeedoFonts.get("speedHuge"),
+        gearLg    = MtaSpeedoFonts.get("gearLg"),
+        displaySm = MtaSpeedoFonts.get("displaySm"),
+        uiBold    = MtaSpeedoFonts.get("uiBold"),
+        uiReg     = MtaSpeedoFonts.get("uiReg"),
+        uiSm      = MtaSpeedoFonts.get("uiSm"),
+        monoMd    = MtaSpeedoFonts.get("monoMd"),
+        monoSm    = MtaSpeedoFonts.get("monoSm"),
+    }
+end
+
+function MtaSpeedoFonts.getAll()
+    if not fontBundle then
+        MtaSpeedoFonts.preloadAll()
+    end
+    return fontBundle
 end
 
 function MtaSpeedoFonts.destroyAll()
@@ -99,12 +117,8 @@ function MtaSpeedoFonts.destroyAll()
         end
         cache[key] = nil
     end
+    fontBundle = nil
 end
 
-addEventHandler("onClientResourceStart", resourceRoot, function()
-    MtaSpeedoFonts.preloadAll()
-end)
-
-addEventHandler("onClientResourceStop", resourceRoot, function()
-    MtaSpeedoFonts.destroyAll()
-end)
+addEventHandler("onClientResourceStart", resourceRoot, MtaSpeedoFonts.preloadAll)
+addEventHandler("onClientResourceStop", resourceRoot, MtaSpeedoFonts.destroyAll)
