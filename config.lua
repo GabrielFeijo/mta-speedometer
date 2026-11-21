@@ -1,7 +1,6 @@
-Config = {
+MtaSpeedoConfig = {
     General = {
-        resourceName = "mta_speedometer",
-        chatTag = "#D9482F[VEHICLE]#ECE8DC ",
+        chatTag = "#D9482F[VEHICLE]#ECE8DC ", -- Prefixo padrão das mensagens do resource no chat
     },
 
     Commands = {
@@ -27,6 +26,10 @@ Config = {
         engineWarnPct = 55,         -- Saúde do motor (%) em que o medidor fica warn
         engineCriticalPct = 25,     -- Saúde do motor (%) em que o medidor fica signal
         indicatorBlinkMs = 420,     -- Período do pisca das setas no cluster (ms)
+        engineOffLabel = "MOTOR DESLIGADO  ·  [J] LIGAR", -- Aviso exibido quando o motor está desligado
+        inferAutoLights = true,     -- Infere faróis acesos à noite (20:00–06:00) quando overrideLights == 0
+        windowToggleCooldownMs = 450, -- Cooldown anti-spam por jogador ao usar /janela (ms)
+        windowSoundMaxDistance = 24,  -- Raio máximo do áudio 3D de acionamento dos vidros (metros)
     },
 
     ElementData = {
@@ -36,7 +39,15 @@ Config = {
         indicatorRight = "i:right", -- Seta direita (boolean no veículo)
         customLocked = "cl_vehiclelocked", -- Trava secundária usada pelo servidor
         handbrake = "kezifek",      -- Freio de mão secundário em spc_km
+        windowsOpen = "veh:windowsOpen", -- Estado sincronizado dos vidros do veículo
         odometerKeys = { "veh:km", "kilometerek", "odometer" }, -- Chaves consultadas para o hodômetro
+        odometerMeterKeys = { kilometerek = true }, -- Chaves que armazenam distância em metros acima do limiar
+        odometerMeterThreshold = 10000, -- Limiar para conversão metros -> km nas chaves em metros
+    },
+
+    PlayerFlags = {
+        requireLoggedIn = "loggedin", -- Chave que precisa não ser false para exibir o HUD
+        hideWhenTrue = { "screen", "hud", "SEQUESTRANDO:Vitima" }, -- Chaves booleanas no localPlayer que ocultam o HUD
     },
 
     CompactBicycleModels = {
@@ -84,7 +95,6 @@ Config = {
 
     RetractableGearModels = {
         [476] = true,               -- Rustler
-        [511] = true,               -- Beagle
         [519] = true,               -- Shamal
         [520] = true,               -- Hydra
         [553] = true,               -- Nevada
@@ -92,5 +102,3 @@ Config = {
         [592] = true,               -- Andromada
     },
 }
-
-MtaSpeedoConfig = Config
