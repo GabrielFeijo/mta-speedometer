@@ -23,25 +23,30 @@ local function hudCfg()
     return (MtaSpeedoTheme and MtaSpeedoTheme.hud) or { baselineHeight = 1080, scaleMin = 0.8, scaleMax = 1.3, fadeMs = 180 }
 end
 
-local function computeCurrentScale()
+function MtaSpeedoUi.syncResolution()
     local sw, sh = guiGetScreenSize()
     if cachedScale and sw == cachedSW and sh == cachedSH then
-        return cachedScale
+        return false
     end
     cachedSW = sw
     cachedSH = sh
     pxCache = {}
     local cfg = hudCfg()
     cachedScale = clamp(sh / (cfg.baselineHeight or 1080), cfg.scaleMin or 0.8, cfg.scaleMax or 1.3)
-    return cachedScale
+    return true
 end
+
+MtaSpeedoUi.syncResolution()
 
 function MtaSpeedoUi.getScreenSize()
     return cachedSW, cachedSH
 end
 
 function MtaSpeedoUi.scale()
-    return cachedScale or computeCurrentScale()
+    if not cachedScale then
+        MtaSpeedoUi.syncResolution()
+    end
+    return cachedScale
 end
 
 function MtaSpeedoUi.px(n)
@@ -74,21 +79,23 @@ function MtaSpeedoUi.panel(x, y, w, h, bgName, bgAlpha, lineName, mult, lineAlph
     end
     local c = MtaSpeedoUi.color(lineName, lineAlpha or 255, mult)
     dxDrawRectangle(x, y, w, 1, c)
-    dxDrawRectangle(x, y + h - 1, w, 1, c)
-    dxDrawRectangle(x, y, 1, h, c)
-    dxDrawRectangle(x + w - 1, y, 1, h, c)
+    if h > 1 then
+        dxDrawRectangle(x, y + h - 1, w, 1, c)
+    end
+    if h > 2 then
+        dxDrawRectangle(x, y + 1, 1, h - 2, c)
+        if w > 1 then
+            dxDrawRectangle(x + w - 1, y + 1, 1, h - 2, c)
+        end
+    end
 end
 
-function MtaSpeedoUi.label(text, x, y, w, h, colorName, alpha, font, alignX, alignY, scale, withShadow)
+function MtaSpeedoUi.label(text, x, y, w, h, colorName, alpha, font, alignX, alignY)
     local a = clamp(alpha or 255, 0, 255)
-    local sc = scale or 1.0
     local ft = font or "default"
     local ax = alignX or "left"
     local ay = alignY or "center"
-    if withShadow then
-        dxDrawText(text, x + 1, y + 1, x + w + 1, y + h + 1, MtaSpeedoTheme.rgba("bg0", floor(a * 0.8)), sc, ft, ax, ay, false, false, false, false, true)
-    end
-    dxDrawText(text, x, y, x + w, y + h, MtaSpeedoTheme.rgba(colorName or "ink", a), sc, ft, ax, ay, false, false, false, false, true)
+    dxDrawText(text, x, y, x + w, y + h, MtaSpeedoTheme.rgba(colorName or "ink", a), 1.0, ft, ax, ay, false, false, false, false, true)
 end
 
 function MtaSpeedoUi.meter(x, y, w, ratio, fillName, mult, thickness)

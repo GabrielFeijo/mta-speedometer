@@ -42,6 +42,15 @@ function MtaSpeedoIcons.ensureLoaded()
     end
 end
 
+function MtaSpeedoIcons.reloadMissing()
+    loaded = true
+    for key, path in pairs(ICON_PATHS) do
+        if not isElement(textures[key]) then
+            textures[key] = loadSvg(path)
+        end
+    end
+end
+
 function MtaSpeedoIcons.destroyAll()
     for key, tex in pairs(textures) do
         if isElement(tex) then
@@ -60,10 +69,6 @@ function MtaSpeedoIcons.draw(key, x, y, size, color, rotation)
     end
 end
 
-addEventHandler("onClientResourceStart", resourceRoot, function()
-    MtaSpeedoIcons.ensureLoaded()
-end)
-
-addEventHandler("onClientResourceStop", resourceRoot, function()
-    MtaSpeedoIcons.destroyAll()
-end)
+addEventHandler("onClientResourceStart", resourceRoot, MtaSpeedoIcons.ensureLoaded)
+addEventHandler("onClientResourceStop", resourceRoot, MtaSpeedoIcons.destroyAll)
+addEventHandler("onClientRestore", root, MtaSpeedoIcons.reloadMissing)

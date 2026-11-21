@@ -1,68 +1,77 @@
 MtaSpeedoFonts = {}
 
-local uiScale = (MtaSpeedoUi and MtaSpeedoUi.scale and MtaSpeedoUi.scale()) or 1.0
 local cache = {}
 local fontBundle = nil
 
-local function px(n, minV)
-    return math.max(minV or 1, math.floor(n * uiScale + 0.5))
-end
-
 local FONT_SPECS = {
     speedHuge = {
-        size = px(38, 18),
+        baseSize = 38,
+        minSize = 18,
         bold = false,
         fallback = "default-bold",
-        paths = { "assets/fonts/display.ttf", ":mta_racing/assets/fonts/display.ttf" },
+        paths = { "assets/fonts/display.ttf" },
     },
     gearLg = {
-        size = px(24, 12),
+        baseSize = 24,
+        minSize = 12,
         bold = false,
         fallback = "default-bold",
-        paths = { "assets/fonts/display.ttf", ":mta_racing/assets/fonts/display.ttf" },
+        paths = { "assets/fonts/display.ttf" },
     },
     displaySm = {
-        size = px(13, 9),
+        baseSize = 13,
+        minSize = 9,
         bold = false,
         fallback = "default-bold",
         paths = { "assets/fonts/display-medium.ttf", "assets/fonts/display.ttf" },
     },
     uiBold = {
-        size = px(9.5, 8),
+        baseSize = 9.5,
+        minSize = 8,
         bold = true,
         fallback = "default-bold",
-        paths = { "assets/fonts/ui.ttf", ":mta_racing/assets/fonts/ui.ttf" },
+        paths = { "assets/fonts/ui.ttf" },
     },
     uiReg = {
-        size = px(9, 8),
+        baseSize = 9,
+        minSize = 8,
         bold = false,
         fallback = "default",
-        paths = { "assets/fonts/ui.ttf", ":mta_racing/assets/fonts/ui.ttf" },
+        paths = { "assets/fonts/ui.ttf" },
     },
     uiSm = {
-        size = px(8, 7),
+        baseSize = 8,
+        minSize = 7,
         bold = false,
         fallback = "default",
-        paths = { "assets/fonts/ui.ttf", ":mta_racing/assets/fonts/ui.ttf" },
+        paths = { "assets/fonts/ui.ttf" },
     },
     monoMd = {
-        size = px(10.5, 8),
+        baseSize = 10.5,
+        minSize = 8,
         bold = false,
         fallback = "default-bold",
-        paths = { "assets/fonts/mono.ttf", ":mta_racing/assets/fonts/mono.ttf" },
+        paths = { "assets/fonts/mono.ttf" },
     },
     monoSm = {
-        size = px(8.5, 7),
+        baseSize = 8.5,
+        minSize = 7,
         bold = false,
         fallback = "default",
-        paths = { "assets/fonts/mono.ttf", ":mta_racing/assets/fonts/mono.ttf" },
+        paths = { "assets/fonts/mono.ttf" },
     },
 }
 
+local function computeScaledSize(spec)
+    local uiScale = (MtaSpeedoUi and MtaSpeedoUi.scale and MtaSpeedoUi.scale()) or 1.0
+    return math.max(spec.minSize or 1, math.floor(spec.baseSize * uiScale + 0.5))
+end
+
 local function createFromCandidatePaths(spec)
+    local size = computeScaledSize(spec)
     for _, path in ipairs(spec.paths) do
         if fileExists(path) then
-            local handle = dxCreateFont(path, spec.size, spec.bold, "antialiased")
+            local handle = dxCreateFont(path, size, spec.bold, "antialiased")
             if isElement(handle) then
                 return handle
             end
@@ -88,19 +97,11 @@ function MtaSpeedoFonts.get(key)
 end
 
 function MtaSpeedoFonts.preloadAll()
+    local bundle = {}
     for key in pairs(FONT_SPECS) do
-        MtaSpeedoFonts.get(key)
+        bundle[key] = MtaSpeedoFonts.get(key)
     end
-    fontBundle = {
-        speedHuge = MtaSpeedoFonts.get("speedHuge"),
-        gearLg    = MtaSpeedoFonts.get("gearLg"),
-        displaySm = MtaSpeedoFonts.get("displaySm"),
-        uiBold    = MtaSpeedoFonts.get("uiBold"),
-        uiReg     = MtaSpeedoFonts.get("uiReg"),
-        uiSm      = MtaSpeedoFonts.get("uiSm"),
-        monoMd    = MtaSpeedoFonts.get("monoMd"),
-        monoSm    = MtaSpeedoFonts.get("monoSm"),
-    }
+    fontBundle = bundle
 end
 
 function MtaSpeedoFonts.getAll()
@@ -118,6 +119,11 @@ function MtaSpeedoFonts.destroyAll()
         cache[key] = nil
     end
     fontBundle = nil
+end
+
+function MtaSpeedoFonts.rebuild()
+    MtaSpeedoFonts.destroyAll()
+    MtaSpeedoFonts.preloadAll()
 end
 
 addEventHandler("onClientResourceStart", resourceRoot, MtaSpeedoFonts.preloadAll)
