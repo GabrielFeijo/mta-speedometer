@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# Environment & local secrets
+.env
+.env.*
+
+# Logs & runtime data
+*.log
+*.db
+*.sqlite
+*.sqlite3
+
+# Tooling & test artifacts
+.playwright-mcp/
+tmp/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
+.idea/
+.vscode/*
+!.vscode/extensions.json
