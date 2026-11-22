@@ -8,7 +8,11 @@
 
 ---
 
-## 📸 Preview do Cluster
+## 📸 Preview e Demonstração em Vídeo
+
+[![Demonstração em Vídeo no YouTube](https://img.youtube.com/vi/B-PKwxB6CU4/maxresdefault.jpg)](https://youtu.be/B-PKwxB6CU4)
+
+> **[Clique aqui para assistir à demonstração completa no YouTube](https://youtu.be/B-PKwxB6CU4)**
 
 ![Preview dos 6 estados do mta_speedometer](docs/images/cluster-preview.png)
 
