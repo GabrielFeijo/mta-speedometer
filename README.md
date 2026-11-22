@@ -40,8 +40,8 @@
 | :--- | :--- | :--- |
 | `/janela` | Motorista | Abre ou fecha os vidros para todos os jogadores próximos com som 3D |
 | `/speedo` | Geral | Alterna manualmente a exibição do velocímetro |
-| `J` / `L` / `K` / `X` | Veículo (`spc_km`) | Motor (`J`), faróis (`L`), trava (`K`) e cinto de segurança (`X`) |
-| `,` / `.` | Veículo (`spc_km`) | Seta esquerda (`,`) e seta direita (`.`) |
+| `J` / `L` / `K` / `X` | Veículo (`script_km`) | Motor (`J`), faróis (`L`), trava (`K`) e cinto de segurança (`X`) |
+| `,` / `.` | Veículo (`script_km`) | Seta esquerda (`,`) e seta direita (`.`) |
 
 ### Exports Client ([`meta.xml`](meta.xml))
 

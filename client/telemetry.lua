@@ -23,7 +23,7 @@ local hideFlagKeySet = {}
 
 local function initLookupSets()
     local ed = MtaSpeedoConfig.ElementData or {}
-    local odoKeys = ed.odometerKeys or { "veh:km", "kilometerek", "odometer" }
+    local odoKeys = ed.odometerKeys or { "veh:odometer", "veh:km", "odometer" }
     for i = 1, #odoKeys do
         odometerKeySet[odoKeys[i]] = true
     end
@@ -105,13 +105,17 @@ local function setHiddenFlag(key, active)
     return true
 end
 
+local function isFlagEnabled(val)
+    return val == true or val == 1
+end
+
 local function readBaseOdometerFromVehicle(vehicle)
     if not isElement(vehicle) then
         return 0, false
     end
     local ed = MtaSpeedoConfig.ElementData or {}
-    local keys = ed.odometerKeys or { "veh:km", "kilometerek", "odometer" }
-    local meterKeys = ed.odometerMeterKeys or { kilometerek = true }
+    local keys = ed.odometerKeys or { "veh:odometer", "veh:km", "odometer" }
+    local meterKeys = ed.odometerMeterKeys or { ["veh:odometer"] = true }
     local threshold = ed.odometerMeterThreshold or 10000
     for i = 1, #keys do
         local key = keys[i]
@@ -139,7 +143,7 @@ local function syncPlayerFlagsFromData()
             playerFlags.hiddenCount = playerFlags.hiddenCount + 1
         end
     end
-    playerFlags.seatbelt = getElementData(localPlayer, ed.seatbelt or "veh:ov") == true
+    playerFlags.seatbelt = getElementData(localPlayer, ed.seatbelt or "veh:seatbelt") == true
 end
 
 local function syncVehicleElementData(vehicle)
@@ -155,7 +159,7 @@ local function syncVehicleElementData(vehicle)
     vehicleDataCache.turnLeft = getElementData(vehicle, ed.indicatorLeft or "i:left") == true
     vehicleDataCache.turnRight = getElementData(vehicle, ed.indicatorRight or "i:right") == true
     vehicleDataCache.customLocked = getElementData(vehicle, ed.customLocked or "cl_vehiclelocked") == true
-    vehicleDataCache.handbrake = getElementData(vehicle, ed.handbrake or "kezifek") == true
+    vehicleDataCache.handbrake = isFlagEnabled(getElementData(vehicle, ed.handbrake or "veh:handbrake"))
     vehicleDataCache.baseOdometerKm = baseKm
     if hasOdo then
         sessionKmByVehicle[vehicle] = 0
@@ -188,8 +192,8 @@ local function onActiveVehicleDataChange(key, _, newVal)
         vehicleDataCache.customLocked = (newVal == true)
         return
     end
-    if key == (ed.handbrake or "kezifek") then
-        vehicleDataCache.handbrake = (newVal == true)
+    if key == (ed.handbrake or "veh:handbrake") then
+        vehicleDataCache.handbrake = isFlagEnabled(newVal)
         return
     end
     if odometerKeySet[key] then
@@ -240,7 +244,7 @@ local function onLocalPlayerDataChange(key, _, newVal)
         end
         return
     end
-    if key == (ed.seatbelt or "veh:ov") then
+    if key == (ed.seatbelt or "veh:seatbelt") then
         playerFlags.seatbelt = (newVal == true)
     end
 end

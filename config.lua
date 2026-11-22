@@ -33,15 +33,15 @@ MtaSpeedoConfig = {
     },
 
     ElementData = {
-        fuel = "veh:fuel",          -- Combustível (0..100) em spc_fuel2 / spc_gasolina2
-        seatbelt = "veh:ov",        -- Cinto de segurança (boolean no localPlayer) em spc_km
+        fuel = "veh:fuel",          -- Combustível (0..100) em script_fuel2 / script_gasolina2
+        seatbelt = "veh:seatbelt",  -- Cinto de segurança (boolean no localPlayer)
         indicatorLeft = "i:left",   -- Seta esquerda (boolean no veículo)
         indicatorRight = "i:right", -- Seta direita (boolean no veículo)
         customLocked = "cl_vehiclelocked", -- Trava secundária usada pelo servidor
-        handbrake = "kezifek",      -- Freio de mão secundário em spc_km
+        handbrake = "veh:handbrake", -- Freio de mão sincronizado (boolean/number no veículo)
         windowsOpen = "veh:windowsOpen", -- Estado sincronizado dos vidros do veículo
-        odometerKeys = { "veh:km", "kilometerek", "odometer" }, -- Chaves consultadas para o hodômetro
-        odometerMeterKeys = { kilometerek = true }, -- Chaves que armazenam distância em metros acima do limiar
+        odometerKeys = { "veh:odometer", "veh:km", "odometer" }, -- Chaves consultadas para o hodômetro
+        odometerMeterKeys = { ["veh:odometer"] = true }, -- Chaves que armazenam distância em metros acima do limiar
         odometerMeterThreshold = 10000, -- Limiar para conversão metros -> km nas chaves em metros
     },
 
