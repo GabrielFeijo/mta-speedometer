@@ -1,5 +1,7 @@
 MtaSpeedoWidgets = {}
 
+local abs = math.abs
+local ceil = math.ceil
 local floor = math.floor
 local max = math.max
 local min = math.min
@@ -14,12 +16,13 @@ local function P(n)
 end
 
 function MtaSpeedoWidgets.drawSplitSpeed(x, y, h, speed, font, mult)
-    local lead, active, leadW, activeW = MtaSpeedoFormatters.getSpeedMetrics(speed, font)
-    if leadW > 0 then
-        MtaSpeedoUi.label(lead, x, y, leadW + 2, h, "inkFaint", 215 * mult, font, "left", "center")
-    end
-    MtaSpeedoUi.label(active, x + leadW, y, activeW + 4, h, "ink", 255 * mult, font, "left", "center")
-    return leadW + activeW
+    local d1, d2, d3, leadCount, digitW, digitStep, totalW = MtaSpeedoFormatters.getSpeedMetrics(speed, font)
+    local leadAlpha = 215 * mult
+    local activeAlpha = 255 * mult
+    MtaSpeedoUi.label(d1, x, y, digitW, h, (leadCount >= 1) and "inkFaint" or "ink", (leadCount >= 1) and leadAlpha or activeAlpha, font, "center", "center")
+    MtaSpeedoUi.label(d2, x + digitStep, y, digitW, h, (leadCount >= 2) and "inkFaint" or "ink", (leadCount >= 2) and leadAlpha or activeAlpha, font, "center", "center")
+    MtaSpeedoUi.label(d3, x + digitStep * 2, y, digitW, h, "ink", activeAlpha, font, "center", "center")
+    return totalW
 end
 
 local function drawSingleWheelCell(wx, wy, w, h, state, mult)
@@ -62,7 +65,7 @@ local function drawMotoWheelDiagram(x, y, wheels, mult)
     drawSingleWheelCell(cx, y + tireH + gapY, tireW, tireH, wheels[2] or 0, mult)
 end
 
-local function drawVerticalRateGauge(x, y, vSpeedMps, accentTone, mult)
+local function drawVerticalRateGauge(x, y, vSpeedMps, maxRateMps, accentTone, mult)
     local barW = max(4, P(5))
     local barH = max(14, P(18))
     local gx = x + max(4, P(5))
@@ -71,8 +74,8 @@ local function drawVerticalRateGauge(x, y, vSpeedMps, accentTone, mult)
     dxDrawRectangle(gx, y, barW, barH, MtaSpeedoUi.color("bg2", 220, mult))
     dxDrawRectangle(gx - 2, midY, barW + 4, 1, MtaSpeedoUi.color("lineStrong", 220, mult))
 
-    local norm = MtaSpeedoUi.clamp((vSpeedMps or 0) / 18.0, -1, 1)
-    local fillH = floor(math.abs(norm) * (barH * 0.5) + 0.5)
+    local norm = MtaSpeedoUi.clamp((vSpeedMps or 0) / (maxRateMps or 18.0), -1, 1)
+    local fillH = floor(abs(norm) * (barH * 0.5) + 0.5)
     if fillH < 1 then
         return
     end
@@ -87,11 +90,11 @@ function MtaSpeedoWidgets.drawMeterRow(x, y, w, iconKey, label, pct, tone, fonts
     local rowH = P(15)
 
     if iconKey then
-        local iconTone = (tone == "signal") and "signal" or "inkDim"
+        local iconTone = (tone == "signal") and "signal" or (tone == "warn" and "warn" or "inkDim")
         MtaSpeedoIcons.draw(iconKey, x, y + floor((rowH - iconS) * 0.5), iconS, MtaSpeedoUi.color(iconTone, 230, mult), 0)
     end
-    local lx = x + (iconKey and (iconS + P(5)) or 0)
-    MtaSpeedoUi.label(label, lx, y, labelW, rowH, "inkDim", 235 * mult, fonts.uiSm, "left", "center")
+    local lx = x + iconS + P(5)
+    MtaSpeedoUi.label(label, lx, y, labelW, rowH, "inkDim", 235 * mult, fonts.uiSm, "left", "center", true)
 
     local barX = lx + labelW
     local barW = w - (barX - x) - valW - P(4)
@@ -100,23 +103,25 @@ function MtaSpeedoWidgets.drawMeterRow(x, y, w, iconKey, label, pct, tone, fonts
     MtaSpeedoUi.meter(barX, barY, barW, pct * 0.01, tone, mult, barH)
 
     local pctStr = MtaSpeedoFormatters.getPercentText(pct)
-    MtaSpeedoUi.label(pctStr, x + w - valW, y, valW, rowH, (tone == "ok") and "ink" or tone, 245 * mult, fonts.monoSm, "right", "center")
+    MtaSpeedoUi.label(pctStr, x + w - valW, y, valW, rowH, (tone == "ok") and "ink" or tone, 245 * mult, fonts.monoSm, "right", "center", true)
 end
 
 function MtaSpeedoWidgets.drawTachometerSection(x0, y, innerW, rpmH, data, hudCfg, fonts, mult)
     if not data.engineOn then
-        MtaSpeedoUi.panel(x0, y - P(2), innerW, rpmH + P(5), "bg2", 240, "signalDeep", mult, 220)
-        MtaSpeedoUi.label(hudCfg.engineOffLabel or "MOTOR DESLIGADO  ·  [J] LIGAR", x0, y - P(2), innerW, rpmH + P(5), "signal", 245 * mult, fonts.uiBold, "center", "center")
+        MtaSpeedoUi.panel(x0, y - P(1), innerW, rpmH + P(3), "bg2", 240, "signalDeep", mult, 220)
+        MtaSpeedoUi.label(hudCfg.engineOffLabel or "MOTOR DESLIGADO  ·  [J] LIGAR", x0, y - P(1), innerW, rpmH + P(3), "signal", 245 * mult, fonts.uiBold, "center", "center", true)
         return
     end
-    local rpmBarW = innerW - P(54)
+    local rpmTextW = ceil(MtaSpeedoFormatters.getRpmReadoutWidth(fonts.monoSm)) + P(2)
+    local rpmGap = P(6)
+    local rpmBarW = max(P(60), innerW - rpmTextW - rpmGap)
     local redlineRatio = hudCfg.redlineRatio or 0.88
     MtaSpeedoUi.rpmStrip(x0, y, rpmBarW, rpmH, data.rpmRatio, hudCfg.rpmCells or 18, hudCfg.powerBandRatio or 0.74, redlineRatio, mult)
     local rpmTone = (data.rpmRatio >= redlineRatio) and "signal" or "inkDim"
-    MtaSpeedoUi.label(MtaSpeedoFormatters.formatRpmReadout(data.rpm, data.category), x0 + rpmBarW + P(4), y - P(2), P(50), rpmH + P(4), rpmTone, 240 * mult, fonts.monoSm, "right", "center")
+    MtaSpeedoUi.label(MtaSpeedoFormatters.formatRpmReadout(data.rpm, data.vType), x0 + rpmBarW + rpmGap, y - P(2), rpmTextW, rpmH + P(4), rpmTone, 240 * mult, fonts.monoSm, "right", "center", true)
 end
 
-function MtaSpeedoWidgets.drawPrimaryReadoutSection(x0, y, innerW, gearW, gearH, data, fonts, mult)
+function MtaSpeedoWidgets.drawPrimaryReadoutSection(x0, y, innerW, gearW, gearH, data, hudCfg, fonts, mult)
     local gearLine = (data.gearTone == "signal") and "signal" or "lineStrong"
     local gearFont = (string.len(data.gearText or "N") > 1) and fonts.displaySm or fonts.gearLg
     local gearOffsetY = (gearFont == fonts.displaySm) and 0 or -P(2)
@@ -132,23 +137,23 @@ function MtaSpeedoWidgets.drawPrimaryReadoutSection(x0, y, innerW, gearW, gearH,
     local category = data.category
 
     if category == "air" then
-        local topTxt, botTxt, vState = MtaSpeedoFormatters.formatAirTelemetry(data.altitudeM, data.headingDeg, data.verticalSpeedMps)
+        local topTxt, botTxt, vState = MtaSpeedoFormatters.formatAirTelemetry(data.altitudeM, data.headingDeg, data.verticalSpeedMps, hudCfg.variometerDeadzoneMps)
         local vTone = (vState == 1 and "ok") or (vState == -1 and "warn") or "brass"
-        MtaSpeedoUi.label(topTxt, infoX, y + P(5), infoW + rightWidgetW, P(14), "inkDim", 235 * mult, fonts.uiBold, "left", "center")
-        MtaSpeedoUi.label(botTxt, infoX, y + P(23), infoW + rightWidgetW, P(14), vTone, 240 * mult, fonts.monoSm, "left", "center")
-        drawVerticalRateGauge(x0 + innerW - P(15), y + P(4), data.verticalSpeedMps, vTone, mult)
+        MtaSpeedoUi.label(topTxt, infoX, y + P(5), infoW, P(14), "inkDim", 235 * mult, fonts.uiBold, "left", "center", true)
+        MtaSpeedoUi.label(botTxt, infoX, y + P(23), infoW + rightWidgetW, P(14), vTone, 240 * mult, fonts.monoSm, "left", "center", true)
+        drawVerticalRateGauge(x0 + innerW - P(15), y + P(4), data.verticalSpeedMps, hudCfg.variometerMaxMps, vTone, mult)
         return
     end
 
     if category == "boat" then
         local topTxt, botTxt = MtaSpeedoFormatters.formatBoatTelemetry(data.knots, data.headingDeg, data.odometerKm)
-        MtaSpeedoUi.label(topTxt, infoX, y + P(5), infoW + rightWidgetW, P(14), "inkDim", 235 * mult, fonts.uiBold, "left", "center")
-        MtaSpeedoUi.label(botTxt, infoX, y + P(23), infoW + rightWidgetW, P(14), "brass", 240 * mult, fonts.monoSm, "left", "center")
+        MtaSpeedoUi.label(topTxt, infoX, y + P(5), infoW + rightWidgetW, P(14), "inkDim", 235 * mult, fonts.uiBold, "left", "center", true)
+        MtaSpeedoUi.label(botTxt, infoX, y + P(23), infoW + rightWidgetW, P(14), "brass", 240 * mult, fonts.monoSm, "left", "center", true)
         return
     end
 
-    MtaSpeedoUi.label("KM/H", infoX, y + P(5), infoW, P(14), "inkDim", 235 * mult, fonts.uiBold, "left", "center")
-    MtaSpeedoUi.label(MtaSpeedoFormatters.formatFullOdometer(data.odometerKm), infoX, y + P(23), infoW + rightWidgetW, P(14), "brass", 240 * mult, fonts.monoSm, "left", "center")
+    MtaSpeedoUi.label("KM/H", infoX, y + P(5), infoW, P(14), "inkDim", 235 * mult, fonts.uiBold, "left", "center", true)
+    MtaSpeedoUi.label(MtaSpeedoFormatters.formatFullOdometer(data.odometerKm), infoX, y + P(23), infoW + rightWidgetW, P(14), "brass", 240 * mult, fonts.monoSm, "left", "center", true)
 
     if data.wheelCount == 2 then
         drawMotoWheelDiagram(x0 + innerW - P(15), y + P(4), data.wheels, mult)
@@ -181,7 +186,7 @@ end
 local function buildAdaptiveStatusSlots(data, blinkOn)
     local count = 0
     local beltTone = data.seatbeltFastened and "ok" or "signal"
-    local engineTone = (data.engineTone == "signal") and "signal" or "ok"
+    local engineTone = data.engineTone or "ok"
 
     if data.hasTurnSignals then
         count = pushStatusSlot(count, "arrow", data.turnLeft and blinkOn, "ok", 0)

@@ -14,7 +14,7 @@ local function P(n)
     return MtaSpeedoUi.px(n)
 end
 
-local function renderCompactCluster(px, py, pw, ph, data, fonts, mult)
+local function renderCompactCluster(px, py, pw, ph, data, hudCfg, fonts, mult)
     MtaSpeedoUi.panel(px, py, pw, ph, "bg0", 218, "line", mult, 230)
 
     local pad = P(10)
@@ -22,48 +22,49 @@ local function renderCompactCluster(px, py, pw, ph, data, fonts, mult)
     local x0 = px + pad
     local y0 = py + P(8)
 
-    MtaSpeedoUi.meter(x0, y0, innerW, MtaSpeedoUi.clamp(data.speedKmh / 45.0, 0, 1), "brass", mult, max(2, P(2)))
+    local maxBarKmh = hudCfg.bicycleMaxBarKmh or 45.0
+    MtaSpeedoUi.meter(x0, y0, innerW, MtaSpeedoUi.clamp(data.speedKmh / maxBarKmh, 0, 1), "brass", mult, max(2, P(2)))
 
     local rowY = y0 + P(7)
     local boxS = P(36)
     MtaSpeedoUi.panel(x0, rowY, boxS, boxS, "bg2", 240, "lineStrong", mult, 230)
     MtaSpeedoUi.label("B", x0, rowY, boxS, boxS, "brass", 255 * mult, fonts.gearLg, "center", "center")
 
-    local speedX = x0 + boxS + P(10)
+    local speedX = x0 + boxS + P(8)
     local speedW = MtaSpeedoWidgets.drawSplitSpeed(speedX, rowY - P(2), boxS, data.speedKmh, fonts.speedHuge, mult)
 
     local metaX = speedX + speedW + P(6)
     local metaW = (px + pw - pad) - metaX
-    MtaSpeedoUi.label("KM/H", metaX, rowY + P(2), metaW, P(14), "inkDim", 230 * mult, fonts.uiBold, "left", "center")
-    MtaSpeedoUi.label(MtaSpeedoFormatters.formatCompactOdometer(data.odometerKm), metaX, rowY + P(18), metaW, P(14), "brass", 230 * mult, fonts.monoSm, "left", "center")
+    MtaSpeedoUi.label("KM/H", metaX, rowY + P(2), metaW, P(14), "inkDim", 230 * mult, fonts.uiBold, "left", "center", true)
+    MtaSpeedoUi.label(MtaSpeedoFormatters.formatCompactOdometer(data.odometerKm), metaX, rowY + P(18), metaW, P(14), "brass", 230 * mult, fonts.monoSm, "left", "center", true)
 end
 
-local function renderFullCluster(px, py, pw, ph, data, fonts, mult, now)
+local function renderFullCluster(px, py, pw, ph, data, hudCfg, fonts, mult, now)
     MtaSpeedoUi.panel(px, py, pw, ph, "bg0", 222, "line", mult, 235)
 
     local pad = P(12)
     local innerW = pw - pad * 2
     local x0 = px + pad
     local y = py + P(10)
-    local hudCfg = MtaSpeedoConfig.HUD or {}
+    local labels = hudCfg.labels or {}
 
     local rpmH = P(10)
     MtaSpeedoWidgets.drawTachometerSection(x0, y, innerW, rpmH, data, hudCfg, fonts, mult)
     y = y + rpmH + P(8)
 
     local gearW, gearH = P(40), P(44)
-    MtaSpeedoWidgets.drawPrimaryReadoutSection(x0, y, innerW, gearW, gearH, data, fonts, mult)
+    MtaSpeedoWidgets.drawPrimaryReadoutSection(x0, y, innerW, gearW, gearH, data, hudCfg, fonts, mult)
     y = y + gearH + P(8)
 
     local rowStep = P(16)
-    MtaSpeedoWidgets.drawMeterRow(x0, y, innerW, "fuel", "Comb.", data.fuelPct, data.fuelTone, fonts, mult)
+    MtaSpeedoWidgets.drawMeterRow(x0, y, innerW, "fuel", labels.fuel or "Comb.", data.fuelPct, data.fuelTone, fonts, mult)
     y = y + rowStep
-    MtaSpeedoWidgets.drawMeterRow(x0, y, innerW, "engine", "Motor", data.enginePct, data.engineTone, fonts, mult)
+    MtaSpeedoWidgets.drawMeterRow(x0, y, innerW, "engine", labels.engine or "Motor", data.enginePct, data.engineTone, fonts, mult)
     y = y + rowStep
 
     if data.nosInstalled then
         local nosTone = data.nosActive and "signal" or "brass"
-        MtaSpeedoWidgets.drawMeterRow(x0, y, innerW, nil, "Nitro", data.nosPct, nosTone, fonts, mult)
+        MtaSpeedoWidgets.drawMeterRow(x0, y, innerW, "nitro", labels.nitro or "Nitro", data.nosPct, nosTone, fonts, mult)
         y = y + rowStep
     end
 
@@ -79,6 +80,7 @@ local function deactivateRender()
         return
     end
     renderActive = false
+    transitionState = 0
     cachedSample = nil
     removeEventHandler("onClientRender", root, MtaSpeedoHud.onRender)
 end
@@ -99,13 +101,15 @@ function MtaSpeedoHud.onRender()
     end
 
     local now = getTickCount()
-    local dt = (lastRenderTick > 0) and min(0.1, (now - lastRenderTick) / 1000.0) or 0.016
+    local dt = (lastRenderTick > 0 and now >= lastRenderTick) and min(0.1, (now - lastRenderTick) / 1000.0) or 0.016
     lastRenderTick = now
 
     local vehicle = getPedOccupiedVehicle(localPlayer)
+    local alive = not isPedDead(localPlayer)
     local suppressed = MtaSpeedoTelemetry.isPlayerHudSuppressed()
     local mapVisible = isPlayerMapVisible()
-    local shouldShow = manualVisible and isElement(vehicle) and not suppressed and not mapVisible
+    local hiddenVeh = isElement(vehicle) and MtaSpeedoTelemetry.isVehicleHidden(vehicle) or false
+    local shouldShow = manualVisible and alive and isElement(vehicle) and not hiddenVeh and not suppressed and not mapVisible
 
     if shouldShow then
         cachedSample = MtaSpeedoTelemetry.sample(vehicle, now)
@@ -123,10 +127,9 @@ function MtaSpeedoHud.onRender()
     end
 
     if transitionState <= 0.005 then
-        local hiddenVeh = (cachedSample and cachedSample.isHidden) == true
-        local canSleep = (not shouldShow) and (not isElement(vehicle) or not manualVisible or suppressed or hiddenVeh)
+        local canSleep = (not shouldShow) and (not isElement(vehicle) or not alive or hiddenVeh or not manualVisible or suppressed)
         if canSleep then
-            if not isElement(vehicle) then
+            if (not isElement(vehicle) or not alive or hiddenVeh) and MtaSpeedoTelemetry.hasActiveVehicle() then
                 MtaSpeedoTelemetry.onVehicleExit()
             end
             deactivateRender()
@@ -145,11 +148,11 @@ function MtaSpeedoHud.onRender()
     local screenW, screenH = MtaSpeedoUi.getScreenSize()
 
     if cachedSample.isCompact then
-        local pw = P(hudCfg.compactWidth or 176)
+        local pw = P(hudCfg.compactWidth or 188)
         local ph = P(62)
         local px = screenW - P(hudCfg.rightOffset or 24) - pw + slideOffset
         local py = screenH - P(hudCfg.bottomOffset or 24) - ph
-        renderCompactCluster(px, py, pw, ph, cachedSample, fonts, e)
+        renderCompactCluster(px, py, pw, ph, cachedSample, hudCfg, fonts, e)
         return
     end
 
@@ -157,11 +160,18 @@ function MtaSpeedoHud.onRender()
     local ph = P(cachedSample.nosInstalled and 164 or 148)
     local px = screenW - P(hudCfg.rightOffset or 24) - pw + slideOffset
     local py = screenH - P(hudCfg.bottomOffset or 24) - ph
-    renderFullCluster(px, py, pw, ph, cachedSample, fonts, e, now)
+    renderFullCluster(px, py, pw, ph, cachedSample, hudCfg, fonts, e, now)
 end
 
 function MtaSpeedoHud.wake()
-    if manualVisible and isElement(getPedOccupiedVehicle(localPlayer)) and not MtaSpeedoTelemetry.isPlayerHudSuppressed() then
+    local vehicle = getPedOccupiedVehicle(localPlayer)
+    if not isElement(vehicle) then
+        if MtaSpeedoTelemetry.hasActiveVehicle() then
+            MtaSpeedoTelemetry.onVehicleExit()
+        end
+        return
+    end
+    if manualVisible and not isPedDead(localPlayer) and not MtaSpeedoTelemetry.isVehicleHidden(vehicle) and not MtaSpeedoTelemetry.isPlayerHudSuppressed() then
         activateRender()
     end
 end
@@ -175,7 +185,12 @@ addEventHandler("onClientPlayerVehicleExit", localPlayer, function()
     MtaSpeedoTelemetry.onVehicleExit()
 end, false)
 
+addEventHandler("onClientPlayerWasted", localPlayer, function()
+    MtaSpeedoTelemetry.onVehicleExit()
+end, false)
+
 addEventHandler("onClientResourceStart", resourceRoot, function()
+    MtaSpeedoTelemetry.syncInitialState()
     MtaSpeedoHud.wake()
 end)
 

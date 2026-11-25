@@ -9,18 +9,39 @@ for i = 0, 100 do
     PCT_TEXT[i] = tostring(i) .. "%"
 end
 
+local DIGIT_CHARS = {
+    [0] = "0",
+    [1] = "1",
+    [2] = "2",
+    [3] = "3",
+    [4] = "4",
+    [5] = "5",
+    [6] = "6",
+    [7] = "7",
+    [8] = "8",
+    [9] = "9",
+}
+
 local speedCache = {
     value = -1,
     font = nil,
-    lead = "00",
-    active = "0",
-    leadW = 0,
-    activeW = 0,
+    d1 = "0",
+    d2 = "0",
+    d3 = "0",
+    leadCount = 2,
+    digitW = 0,
+    digitStep = 0,
+    totalW = 0,
+}
+
+local rpmWidthCache = {
+    font = nil,
+    width = 0,
 }
 
 local rpmTextCache = {
     bucket = -1,
-    prefix = "",
+    suffix = "",
     text = "0000 RPM",
 }
 
@@ -37,7 +58,6 @@ local odoCompactCache = {
 local airTelemetryCache = {
     alt = -1,
     hdg = -1,
-    vState = 0,
     topText = "KM/H · 000°",
     bottomText = "ALT 0000M",
 }
@@ -50,40 +70,59 @@ local boatTelemetryCache = {
     bottomText = "000° · 0.0KM",
 }
 
-local function splitSpeedDigits(speed)
-    local clamped = MtaSpeedoUi.clamp(floor(tonumber(speed) or 0), 0, 999)
-    local formatted = string.format("%03d", clamped)
-    if clamped == 0 then
-        return "00", "0"
-    end
-    if clamped < 10 then
-        return "00", formatted:sub(3, 3)
-    end
-    if clamped < 100 then
-        return "0", formatted:sub(2, 3)
-    end
-    return "", formatted
-end
-
 function MtaSpeedoFormatters.getPercentText(pct)
     return PCT_TEXT[pct] or (tostring(pct) .. "%")
 end
 
-function MtaSpeedoFormatters.getSpeedMetrics(speed, font)
-    if speedCache.value ~= speed or speedCache.font ~= font then
-        local lead, active = splitSpeedDigits(speed)
-        speedCache.value = speed
-        speedCache.font = font
-        speedCache.lead = lead
-        speedCache.active = active
-        speedCache.leadW = (lead ~= "") and dxGetTextWidth(lead, 1.0, font) or 0
-        speedCache.activeW = dxGetTextWidth(active, 1.0, font)
+function MtaSpeedoFormatters.getRpmReadoutWidth(font)
+    if rpmWidthCache.font ~= font then
+        rpmWidthCache.font = font
+        local wRpm = dxGetTextWidth("9990 RPM", 1.0, font)
+        local wRot = dxGetTextWidth("9990 ROT", 1.0, font)
+        rpmWidthCache.width = max(wRpm, wRot)
     end
-    return speedCache.lead, speedCache.active, speedCache.leadW, speedCache.activeW
+    return rpmWidthCache.width
+end
+
+function MtaSpeedoFormatters.getSpeedMetrics(speed, font)
+    if speedCache.font ~= font then
+        speedCache.font = font
+        local maxDigitW = 0
+        for i = 0, 9 do
+            local dw = dxGetTextWidth(DIGIT_CHARS[i], 1.0, font)
+            if dw > maxDigitW then
+                maxDigitW = dw
+            end
+        end
+        speedCache.digitW = maxDigitW
+        speedCache.digitStep = max(1, floor(maxDigitW * 0.92 + 0.5))
+        speedCache.totalW = speedCache.digitStep * 2 + maxDigitW
+    end
+
+    local clamped = MtaSpeedoUi.clamp(floor((tonumber(speed) or 0) + 0.5), 0, 999)
+    if speedCache.value ~= clamped then
+        speedCache.value = clamped
+        local c1 = floor(clamped / 100)
+        local rem = clamped % 100
+        local c2 = floor(rem / 10)
+        local c3 = rem % 10
+        speedCache.d1 = DIGIT_CHARS[c1]
+        speedCache.d2 = DIGIT_CHARS[c2]
+        speedCache.d3 = DIGIT_CHARS[c3]
+        if clamped < 10 then
+            speedCache.leadCount = 2
+        elseif clamped < 100 then
+            speedCache.leadCount = 1
+        else
+            speedCache.leadCount = 0
+        end
+    end
+
+    return speedCache.d1, speedCache.d2, speedCache.d3, speedCache.leadCount, speedCache.digitW, speedCache.digitStep, speedCache.totalW
 end
 
 function MtaSpeedoFormatters.formatCompactOdometer(km)
-    local tenths = floor((tonumber(km) or 0) * 10 + 0.5)
+    local tenths = max(0, floor((tonumber(km) or 0) * 10 + 0.5))
     if odoCompactCache.tenths ~= tenths then
         odoCompactCache.tenths = tenths
         odoCompactCache.text = string.format("%.1f KM", tenths * 0.1)
@@ -92,7 +131,7 @@ function MtaSpeedoFormatters.formatCompactOdometer(km)
 end
 
 function MtaSpeedoFormatters.formatFullOdometer(km)
-    local tenths = floor((tonumber(km) or 0) * 10 + 0.5)
+    local tenths = max(0, floor((tonumber(km) or 0) * 10 + 0.5))
     if odoFullCache.tenths ~= tenths then
         odoFullCache.tenths = tenths
         odoFullCache.text = string.format("%06.1f KM", tenths * 0.1)
@@ -100,23 +139,24 @@ function MtaSpeedoFormatters.formatFullOdometer(km)
     return odoFullCache.text
 end
 
-function MtaSpeedoFormatters.formatRpmReadout(rpm, category)
-    local bucket = floor((tonumber(rpm) or 0) * 0.1 + 0.5)
-    local suffix = (category == "air") and "ROT" or "RPM"
-    if rpmTextCache.bucket ~= bucket or rpmTextCache.prefix ~= suffix then
+function MtaSpeedoFormatters.formatRpmReadout(rpm, vType)
+    local clampedRpm = max(0, tonumber(rpm) or 0)
+    local bucket = floor(clampedRpm * 0.1 + 0.5)
+    local suffix = (vType == "Helicopter") and "ROT" or "RPM"
+    if rpmTextCache.bucket ~= bucket or rpmTextCache.suffix ~= suffix then
         rpmTextCache.bucket = bucket
-        rpmTextCache.prefix = suffix
+        rpmTextCache.suffix = suffix
         rpmTextCache.text = string.format("%04d %s", bucket * 10, suffix)
     end
     return rpmTextCache.text
 end
 
-function MtaSpeedoFormatters.formatAirTelemetry(altM, hdgDeg, vSpeedMps)
-    local vState = (vSpeedMps > 1.2 and 1) or (vSpeedMps < -1.2 and -1) or 0
-    if airTelemetryCache.alt ~= altM or airTelemetryCache.hdg ~= hdgDeg or airTelemetryCache.vState ~= vState then
+function MtaSpeedoFormatters.formatAirTelemetry(altM, hdgDeg, vSpeedMps, deadzoneMps)
+    local dz = deadzoneMps or 1.2
+    local vState = (vSpeedMps > dz and 1) or (vSpeedMps < -dz and -1) or 0
+    if airTelemetryCache.alt ~= altM or airTelemetryCache.hdg ~= hdgDeg then
         airTelemetryCache.alt = altM
         airTelemetryCache.hdg = hdgDeg
-        airTelemetryCache.vState = vState
         airTelemetryCache.topText = string.format("KM/H · %03d°", hdgDeg)
         airTelemetryCache.bottomText = string.format("ALT %04dM", min(9999, max(0, altM)))
     end
@@ -124,7 +164,7 @@ function MtaSpeedoFormatters.formatAirTelemetry(altM, hdgDeg, vSpeedMps)
 end
 
 function MtaSpeedoFormatters.formatBoatTelemetry(knots, hdgDeg, odoKm)
-    local tenths = floor((tonumber(odoKm) or 0) * 10 + 0.5)
+    local tenths = max(0, floor((tonumber(odoKm) or 0) * 10 + 0.5))
     if boatTelemetryCache.kts ~= knots or boatTelemetryCache.hdg ~= hdgDeg or boatTelemetryCache.tenths ~= tenths then
         boatTelemetryCache.kts = knots
         boatTelemetryCache.hdg = hdgDeg
@@ -138,4 +178,6 @@ end
 function MtaSpeedoFormatters.resetMetricsCache()
     speedCache.value = -1
     speedCache.font = nil
+    rpmWidthCache.font = nil
+    rpmWidthCache.width = 0
 end
