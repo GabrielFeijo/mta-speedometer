@@ -25,6 +25,10 @@ local stateByVehicle = setmetatable({}, { __mode = "k" })
 local scratchBaseTops = {}
 local scratchGearTops = {}
 local scratchLearned = {}
+local scratchFilled = false
+local estimateMetrics = {}
+local estimateMetricsCount = 0
+local ESTIMATE_CACHE_MAX = 48
 local scratchState = {
     topKmh = 200,
     numGears = 5,
@@ -50,6 +54,27 @@ local function readHandlingMetrics(vehicle)
         end
     end
     return max(MIN_TOP_KMH, maxVel * HANDLING_TOP_FACTOR), numGears
+end
+
+local function readEstimateMetrics(vehicle, now)
+    local entry = estimateMetrics[vehicle]
+    if entry and now >= entry.tick and (now - entry.tick) < HANDLING_REFRESH_MS then
+        return entry.topKmh, entry.numGears
+    end
+    local topKmh, numGears = readHandlingMetrics(vehicle)
+    if not entry then
+        if estimateMetricsCount >= ESTIMATE_CACHE_MAX then
+            estimateMetrics = {}
+            estimateMetricsCount = 0
+        end
+        entry = {}
+        estimateMetrics[vehicle] = entry
+        estimateMetricsCount = estimateMetricsCount + 1
+    end
+    entry.topKmh = topKmh
+    entry.numGears = numGears
+    entry.tick = now
+    return topKmh, numGears
 end
 
 local function fillGearTops(baseTarget, topsTarget, learnedTarget, topKmh, numGears)
@@ -345,16 +370,19 @@ function MtaSpeedoRpm.estimate(vehicle, category, speedKmh, fwdDot, vz, gearNum,
         local targetRpm = computeTargetRpm(vehicle, st, category, speedKmh, fwdDot, vz, gearNum, engineOn, onGround, now, false)
         return targetRpm
     end
-    local topKmh, numGears = readHandlingMetrics(vehicle)
-    scratchState.topKmh = topKmh
-    scratchState.numGears = numGears
+    local topKmh, numGears = readEstimateMetrics(vehicle, now)
+    if not scratchFilled or scratchState.topKmh ~= topKmh or scratchState.numGears ~= numGears then
+        scratchState.topKmh = topKmh
+        scratchState.numGears = numGears
+        fillGearTops(scratchBaseTops, scratchGearTops, scratchLearned, topKmh, numGears)
+        scratchFilled = true
+    end
     scratchState.lastGear = 0
     scratchState.smoothedRpm = 0
     scratchState.shiftTimer = 0
     scratchState.airTime = 0
     scratchState.startupTimer = 0
     scratchState.wasEngineOn = engineOn
-    fillGearTops(scratchBaseTops, scratchGearTops, scratchLearned, topKmh, numGears)
     local targetRpm = computeTargetRpm(vehicle, scratchState, category, speedKmh, fwdDot, vz, gearNum, engineOn, onGround, now, false)
     return targetRpm
 end
