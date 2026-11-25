@@ -23,6 +23,7 @@ MtaSpeedoConfig = {
         panelWidth = 252,           -- Largura base do cluster completo (px)
         compactWidth = 188,         -- Largura do modo compacto para bicicletas (px)
         rpmCells = 18,              -- Quantidade de células no tacômetro linear
+        sampleIntervalMs = 33,      -- Intervalo entre leituras de telemetria em ms (33 = ~30 Hz; 0 = a cada frame; valores maiores poupam CPU em PCs fracos)
         speedUnitFactor = 187.5,    -- Conversão velocidade MTA -> km/h para veículos motorizados
         bicycleSpeedFactor = 88.0,  -- Conversão realista para bicicletas (~22 km/h cruzeiro, ~38 km/h sprint)
         bicycleMaxBarKmh = 45.0,    -- Escala máxima da barra superior no modo compacto (km/h)

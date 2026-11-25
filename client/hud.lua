@@ -7,12 +7,13 @@ local min = math.min
 local manualVisible = true
 local transitionState = 0
 local lastRenderTick = 0
+local lastSampleAt = 0
 local cachedSample = nil
 local renderActive = false
 
-local function P(n)
-    return MtaSpeedoUi.px(n)
-end
+local sampleIntervalMs = max(0, tonumber(MtaSpeedoConfig.HUD and MtaSpeedoConfig.HUD.sampleIntervalMs) or 33)
+
+local P = MtaSpeedoUi.px
 
 local function renderCompactCluster(px, py, pw, ph, data, hudCfg, fonts, mult)
     MtaSpeedoUi.panel(px, py, pw, ph, "bg0", 218, "line", mult, 230)
@@ -82,6 +83,7 @@ local function deactivateRender()
     renderActive = false
     transitionState = 0
     cachedSample = nil
+    lastSampleAt = 0
     removeEventHandler("onClientRender", root, MtaSpeedoHud.onRender)
 end
 
@@ -112,7 +114,14 @@ function MtaSpeedoHud.onRender()
     local shouldShow = manualVisible and alive and isElement(vehicle) and not hiddenVeh and not suppressed and not mapVisible
 
     if shouldShow then
-        cachedSample = MtaSpeedoTelemetry.sample(vehicle, now)
+        local stale = not cachedSample
+            or now < lastSampleAt
+            or (now - lastSampleAt) >= sampleIntervalMs
+            or not MtaSpeedoTelemetry.isActiveVehicle(vehicle)
+        if stale then
+            cachedSample = MtaSpeedoTelemetry.sample(vehicle, now)
+            lastSampleAt = now
+        end
         if cachedSample.isHidden then
             shouldShow = false
         end

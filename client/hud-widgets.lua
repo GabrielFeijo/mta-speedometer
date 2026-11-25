@@ -11,9 +11,7 @@ local slotActive = {}
 local slotTones = {}
 local slotRots = {}
 
-local function P(n)
-    return MtaSpeedoUi.px(n)
-end
+local P = MtaSpeedoUi.px
 
 function MtaSpeedoWidgets.drawSplitSpeed(x, y, h, speed, font, mult)
     local d1, d2, d3, leadCount, digitW, digitStep, totalW = MtaSpeedoFormatters.getSpeedMetrics(speed, font)
