@@ -26,18 +26,49 @@ local lastSyncedOdoByVehicle = setmetatable({}, { __mode = "k" })
 
 local odometerKeySet = {}
 local hideFlagKeySet = {}
+local playerWatchedKeys = {}
+local vehicleWatchedKeys = {}
+
+local keyLogin = "loggedin"
+local keySeatbelt = "veh:seatbelt"
+local keyFuel = "veh:fuel"
+local keyTurnLeft = "i:left"
+local keyTurnRight = "i:right"
+local keyLocked = "cl_vehiclelocked"
+local keyHandbrake = "veh:handbrake"
+local keyWindows = "veh:windowsOpen"
 
 local function initLookupSets()
     local ed = MtaSpeedoConfig.ElementData or {}
+    local pf = MtaSpeedoConfig.PlayerFlags or {}
+    keyLogin = pf.requireLoggedIn or keyLogin
+    keySeatbelt = ed.seatbelt or keySeatbelt
+    keyFuel = ed.fuel or keyFuel
+    keyTurnLeft = ed.indicatorLeft or keyTurnLeft
+    keyTurnRight = ed.indicatorRight or keyTurnRight
+    keyLocked = ed.customLocked or keyLocked
+    keyHandbrake = ed.handbrake or keyHandbrake
+    keyWindows = ed.windowsOpen or keyWindows
+
     local odoKeys = ed.odometerKeys or { "veh:odometer", "veh:km", "odometer" }
     for i = 1, #odoKeys do
         odometerKeySet[odoKeys[i]] = true
+        vehicleWatchedKeys[odoKeys[i]] = true
     end
-    local pf = MtaSpeedoConfig.PlayerFlags or {}
     local hideKeys = pf.hideWhenTrue or { "screen", "hud", "SEQUESTRANDO:Vitima" }
     for i = 1, #hideKeys do
         hideFlagKeySet[hideKeys[i]] = true
+        playerWatchedKeys[hideKeys[i]] = true
     end
+
+    playerWatchedKeys[keyLogin] = true
+    playerWatchedKeys[keySeatbelt] = true
+    vehicleWatchedKeys[keyFuel] = true
+    vehicleWatchedKeys[keyTurnLeft] = true
+    vehicleWatchedKeys[keyTurnRight] = true
+    vehicleWatchedKeys[keyLocked] = true
+    vehicleWatchedKeys[keyHandbrake] = true
+    vehicleWatchedKeys[keyWindows] = true
 end
 
 initLookupSets()
@@ -185,6 +216,9 @@ function MtaSpeedoTelemetry.isPlayerHudSuppressed()
 end
 
 function MtaSpeedoTelemetry.isVehicleHidden(vehicle)
+    if vehicle ~= nil and vehicle == activeVehicle then
+        return telemetryData.isHidden == true
+    end
     if not isVehicleElement(vehicle) then
         return false
     end
@@ -195,33 +229,36 @@ function MtaSpeedoTelemetry.hasActiveVehicle()
     return activeVehicle ~= nil or boundVehicle ~= nil
 end
 
+function MtaSpeedoTelemetry.isActiveVehicle(vehicle)
+    return vehicle ~= nil and vehicle == activeVehicle
+end
+
 local function onActiveVehicleDataChange(key, _, newVal)
-    if source ~= activeVehicle or not isElement(activeVehicle) then
+    if not vehicleWatchedKeys[key] or source ~= activeVehicle then
         return
     end
-    local ed = MtaSpeedoConfig.ElementData or {}
-    if key == (ed.fuel or "veh:fuel") then
+    if key == keyFuel then
         local raw = tonumber(newVal)
         vehicleDataCache.fuel = raw and floor(MtaSpeedoUi.clamp(raw, 0, 100) + 0.5) or 100
         return
     end
-    if key == (ed.indicatorLeft or "i:left") then
+    if key == keyTurnLeft then
         vehicleDataCache.turnLeft = (newVal == true)
         return
     end
-    if key == (ed.indicatorRight or "i:right") then
+    if key == keyTurnRight then
         vehicleDataCache.turnRight = (newVal == true)
         return
     end
-    if key == (ed.customLocked or "cl_vehiclelocked") then
+    if key == keyLocked then
         vehicleDataCache.customLocked = (newVal == true)
         return
     end
-    if key == (ed.handbrake or "veh:handbrake") then
+    if key == keyHandbrake then
         vehicleDataCache.handbrake = isFlagEnabled(newVal)
         return
     end
-    if key == (ed.windowsOpen or "veh:windowsOpen") then
+    if key == keyWindows then
         if telemetryData.hasWindows then
             telemetryData.windowOpen = (newVal == true)
         end
@@ -269,13 +306,10 @@ local function bindActiveVehicle(vehicle)
 end
 
 local function onLocalPlayerDataChange(key, _, newVal)
-    if source ~= localPlayer then
+    if not playerWatchedKeys[key] or source ~= localPlayer then
         return
     end
-    local ed = MtaSpeedoConfig.ElementData or {}
-    local pf = MtaSpeedoConfig.PlayerFlags or {}
-    local loginKey = pf.requireLoggedIn or "loggedin"
-    if key == loginKey then
+    if key == keyLogin then
         playerFlags.loggedin = (newVal ~= false)
         if playerFlags.loggedin and MtaSpeedoHud and MtaSpeedoHud.wake then
             MtaSpeedoHud.wake()
@@ -289,15 +323,12 @@ local function onLocalPlayerDataChange(key, _, newVal)
         end
         return
     end
-    if key == (ed.seatbelt or "veh:seatbelt") then
+    if key == keySeatbelt then
         playerFlags.seatbelt = (newVal == true)
     end
 end
 
 local function computeRawSpeedAndKinematics(vehicle, category)
-    if not isVehicleElement(vehicle) then
-        return 0, 0, 0, 0
-    end
     local vx, vy, vz = getElementVelocity(vehicle)
     if not vx then
         return 0, 0, 0, 0
