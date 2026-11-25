@@ -6,6 +6,9 @@ local max = math.max
 local cachedSW, cachedSH = guiGetScreenSize()
 local cachedScale = nil
 local pxCache = {}
+local colorCache = {}
+
+local SOLID_FILL_ALPHA = 230
 
 local function clamp(v, lo, hi)
     if v < lo then return lo end
@@ -50,11 +53,11 @@ function MtaSpeedoUi.scale()
 end
 
 function MtaSpeedoUi.px(n)
-    local val = tonumber(n) or 0
-    local cached = pxCache[val]
+    local cached = pxCache[n]
     if cached then
         return cached
     end
+    local val = tonumber(n) or 0
     local scaled = floor(val * MtaSpeedoUi.scale() + 0.5)
     pxCache[val] = scaled
     return scaled
@@ -67,10 +70,33 @@ function MtaSpeedoUi.easeOutCubic(t)
 end
 
 function MtaSpeedoUi.color(name, alpha, mult)
-    return MtaSpeedoTheme.rgba(name, floor(clamp((alpha or 255) * (mult or 1), 0, 255)))
+    local a = (alpha or 255) * (mult or 1)
+    if a < 0 then
+        a = 0
+    elseif a > 255 then
+        a = 255
+    end
+    a = floor(a)
+    local byAlpha = colorCache[name]
+    if not byAlpha then
+        byAlpha = {}
+        colorCache[name] = byAlpha
+    end
+    local packed = byAlpha[a]
+    if not packed then
+        packed = MtaSpeedoTheme.rgba(name, a)
+        byAlpha[a] = packed
+    end
+    return packed
 end
 
 function MtaSpeedoUi.panel(x, y, w, h, bgName, bgAlpha, lineName, mult, lineAlpha)
+    local solidFill = bgName and lineName and w > 2 and h > 2 and (bgAlpha or 215) * (mult or 1) >= SOLID_FILL_ALPHA
+    if solidFill then
+        dxDrawRectangle(x, y, w, h, MtaSpeedoUi.color(lineName, lineAlpha or 255, mult))
+        dxDrawRectangle(x + 1, y + 1, w - 2, h - 2, MtaSpeedoUi.color(bgName, bgAlpha or 215, mult))
+        return
+    end
     if bgName then
         local fillCol = MtaSpeedoUi.color(bgName, bgAlpha or 215, mult)
         if lineName and w > 2 and h > 2 then
@@ -96,11 +122,7 @@ function MtaSpeedoUi.panel(x, y, w, h, bgName, bgAlpha, lineName, mult, lineAlph
 end
 
 function MtaSpeedoUi.label(text, x, y, w, h, colorName, alpha, font, alignX, alignY, clip)
-    local a = floor(clamp(alpha or 255, 0, 255))
-    local ft = font or "default"
-    local ax = alignX or "left"
-    local ay = alignY or "center"
-    dxDrawText(text, x, y, x + w, y + h, MtaSpeedoTheme.rgba(colorName or "ink", a), 1.0, ft, ax, ay, clip == true, false, false, false, true)
+    dxDrawText(text, x, y, x + w, y + h, MtaSpeedoUi.color(colorName or "ink", alpha, 1), 1.0, font or "default", alignX or "left", alignY or "center", clip == true, false, false, false, true)
 end
 
 function MtaSpeedoUi.meter(x, y, w, ratio, fillName, mult, thickness)
