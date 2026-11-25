@@ -109,23 +109,23 @@ addEventHandler("mta_speedometer:syncWindows", resourceRoot, function(vehicle, i
     end
 end)
 
+local WINDOWS_OPEN_KEY = (MtaSpeedoConfig.ElementData and MtaSpeedoConfig.ElementData.windowsOpen) or "veh:windowsOpen"
+
 addEventHandler("onClientElementStreamIn", root, function()
-    if not isElement(source) or getElementType(source) ~= "vehicle" then
+    if getElementType(source) ~= "vehicle" then
         return
     end
-    local key = (MtaSpeedoConfig.ElementData and MtaSpeedoConfig.ElementData.windowsOpen) or "veh:windowsOpen"
-    local state = getElementData(source, key)
+    local state = getElementData(source, WINDOWS_OPEN_KEY)
     if type(state) == "boolean" then
         applyVehicleWindows(source, state)
     end
 end)
 
 addEventHandler("onClientResourceStart", resourceRoot, function()
-    local key = (MtaSpeedoConfig.ElementData and MtaSpeedoConfig.ElementData.windowsOpen) or "veh:windowsOpen"
     local vehicles = getElementsByType("vehicle", root, true)
     for i = 1, #vehicles do
         local veh = vehicles[i]
-        local state = getElementData(veh, key)
+        local state = getElementData(veh, WINDOWS_OPEN_KEY)
         if type(state) == "boolean" then
             applyVehicleWindows(veh, state)
         end
