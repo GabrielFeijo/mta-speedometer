@@ -1,5 +1,8 @@
 MtaSpeedoProfile = {}
 
+local GROUND_REVERSE_DOT = -0.015
+local AIR_REVERSE_DOT = -0.01
+
 local GEAR_STRINGS = {
     [1] = "1",
     [2] = "2",
@@ -23,28 +26,32 @@ function MtaSpeedoProfile.classify(model, vType)
     if vType == "Helicopter" or vType == "Plane" then
         return "air", 0, false
     end
-    if vType == "Boat" or model == 539 then
+    if vType == "Boat" or (cfg.BoatOverrideModels and cfg.BoatOverrideModels[model] == true) then
         return "boat", 0, false
     end
     return "auto", 4, true
 end
 
 function MtaSpeedoProfile.hasWindows(model, vType)
-    local cfg = MtaSpeedoConfig
-    local byType = cfg.WindowlessVehicleTypes and cfg.WindowlessVehicleTypes[vType] == true
-    local byModel = cfg.WindowlessModels and cfg.WindowlessModels[model] == true
-    return not (byType or byModel)
+    return MtaSpeedoConfig.hasVehicleWindows(model, vType)
+end
+
+function MtaSpeedoProfile.isHiddenType(vType)
+    local hidden = MtaSpeedoConfig.HiddenVehicleTypes
+    return hidden and hidden[vType] == true or false
 end
 
 function MtaSpeedoProfile.populateCapabilities(model, vType, target)
     local cfg = MtaSpeedoConfig
     local category, wheelCount, hasTurnSignals = MtaSpeedoProfile.classify(model, vType)
+    target.model = model
     target.category = category
     target.vType = vType
     target.isCompact = (category == "bicycle")
-    target.isHidden = cfg.HiddenVehicleTypes and cfg.HiddenVehicleTypes[vType] == true or false
+    target.isHidden = MtaSpeedoProfile.isHiddenType(vType)
     target.wheelCount = wheelCount
     target.hasTurnSignals = hasTurnSignals
+    target.hasHandbrakeControl = (category == "auto" or category == "moto" or category == "quad")
     target.hasRetractableGear = (vType == "Plane") and (cfg.RetractableGearModels and cfg.RetractableGearModels[model] == true) or false
     target.landingGearDown = nil
     target.seatbeltSupported = cfg.SeatbeltVehicleTypes and cfg.SeatbeltVehicleTypes[vType] == true or false
@@ -76,7 +83,7 @@ local function resolveAirBadge(vehicle, vType, engineOn, speedKmh, fwdDot, hasRe
         return "FLT", "ok"
     end
     if onGround then
-        if speedKmh >= 2.0 and fwdDot < -0.01 then
+        if speedKmh >= 2.0 and fwdDot < AIR_REVERSE_DOT then
             return "REV", "signal"
         end
         return "GND", "inkDim"
@@ -91,7 +98,7 @@ local function resolveBoatBadge(engineOn, speedKmh, fwdDot, rawGear)
     if not engineOn or speedKmh < 1.2 then
         return "N", "inkDim"
     end
-    if rawGear == 0 or fwdDot < -0.015 then
+    if rawGear == 0 or fwdDot < GROUND_REVERSE_DOT then
         return "REV", "signal"
     end
     return "FWD", "brass"
@@ -112,7 +119,7 @@ function MtaSpeedoProfile.resolveGearBadge(vehicle, profile, engineOn, speedKmh,
         return "N", "inkDim"
     end
     if rawGear == 0 then
-        if fwdDot < -0.015 then
+        if fwdDot < GROUND_REVERSE_DOT then
             return "R", "signal"
         end
         return "N", "inkDim"

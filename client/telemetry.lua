@@ -4,19 +4,25 @@ local floor = math.floor
 local max = math.max
 local min = math.min
 local sqrt = math.sqrt
-local sin = math.sin
-local cos = math.cos
-local rad = math.rad
+local atan2 = math.atan2
+local deg = math.deg
 
 local MECH_SAMPLE_INTERVAL_MS = 80
+local MIN_VEHICLE_HEALTH = 250
+local VEHICLE_HEALTH_SPAN = 7.5
+local MIN_ODO_STEP_SQ = 0.25
+local TELEPORT_STEP_SQ = 7225
+local MTA_VEL_TO_MPS = 50.0
 
 local lastSampleTick = 0
 local lastMechTick = 0
 local lastPosX, lastPosY, lastPosZ = nil, nil, nil
 local activeVehicle = nil
 local boundVehicle = nil
+local initialSynced = false
 
 local sessionKmByVehicle = setmetatable({}, { __mode = "k" })
+local lastSyncedOdoByVehicle = setmetatable({}, { __mode = "k" })
 
 local odometerKeySet = {}
 local hideFlagKeySet = {}
@@ -56,11 +62,13 @@ local vehicleDataCache = {
 local wheelsData = { 0, 0, 0, 0 }
 
 local telemetryData = {
+    model = 0,
     category = "auto",
     vType = "Automobile",
     isCompact = false,
     isHidden = false,
     hasTurnSignals = true,
+    hasHandbrakeControl = true,
     wheelCount = 4,
     hasRetractableGear = false,
     landingGearDown = nil,
@@ -94,6 +102,10 @@ local telemetryData = {
     odometerKm = 0,
 }
 
+local function isVehicleElement(el)
+    return isElement(el) and getElementType(el) == "vehicle"
+end
+
 local function setHiddenFlag(key, active)
     local prev = playerFlags.hiddenMap[key] == true
     local nextVal = (active == true)
@@ -115,16 +127,17 @@ local function readBaseOdometerFromVehicle(vehicle)
     end
     local ed = MtaSpeedoConfig.ElementData or {}
     local keys = ed.odometerKeys or { "veh:odometer", "veh:km", "odometer" }
-    local meterKeys = ed.odometerMeterKeys or { ["veh:odometer"] = true }
-    local threshold = ed.odometerMeterThreshold or 10000
+    local scales = ed.odometerKeyScales or {}
+    local legacyMeterKeys = ed.odometerMeterKeys or {}
     for i = 1, #keys do
         local key = keys[i]
         local raw = tonumber(getElementData(vehicle, key))
         if raw and raw >= 0 then
-            if meterKeys[key] and raw > threshold then
-                return raw / 1000.0, true
+            local scale = tonumber(scales[key])
+            if not scale then
+                scale = legacyMeterKeys[key] and 0.001 or 1.0
             end
-            return raw, true
+            return raw * scale, true
         end
     end
     return 0, false
@@ -147,7 +160,7 @@ local function syncPlayerFlagsFromData()
 end
 
 local function syncVehicleElementData(vehicle)
-    if not isElement(vehicle) then
+    if not isVehicleElement(vehicle) then
         vehicleDataCache.vehicle = nil
         return
     end
@@ -161,13 +174,25 @@ local function syncVehicleElementData(vehicle)
     vehicleDataCache.customLocked = getElementData(vehicle, ed.customLocked or "cl_vehiclelocked") == true
     vehicleDataCache.handbrake = isFlagEnabled(getElementData(vehicle, ed.handbrake or "veh:handbrake"))
     vehicleDataCache.baseOdometerKm = baseKm
-    if hasOdo then
+    if hasOdo and lastSyncedOdoByVehicle[vehicle] ~= baseKm then
+        lastSyncedOdoByVehicle[vehicle] = baseKm
         sessionKmByVehicle[vehicle] = 0
     end
 end
 
 function MtaSpeedoTelemetry.isPlayerHudSuppressed()
     return not playerFlags.loggedin or playerFlags.hiddenCount > 0
+end
+
+function MtaSpeedoTelemetry.isVehicleHidden(vehicle)
+    if not isVehicleElement(vehicle) then
+        return false
+    end
+    return MtaSpeedoProfile.isHiddenType(getVehicleType(vehicle))
+end
+
+function MtaSpeedoTelemetry.hasActiveVehicle()
+    return activeVehicle ~= nil or boundVehicle ~= nil
 end
 
 local function onActiveVehicleDataChange(key, _, newVal)
@@ -196,18 +221,37 @@ local function onActiveVehicleDataChange(key, _, newVal)
         vehicleDataCache.handbrake = isFlagEnabled(newVal)
         return
     end
+    if key == (ed.windowsOpen or "veh:windowsOpen") then
+        if telemetryData.hasWindows then
+            telemetryData.windowOpen = (newVal == true)
+        end
+        return
+    end
     if odometerKeySet[key] then
         local baseKm, hasOdo = readBaseOdometerFromVehicle(activeVehicle)
         vehicleDataCache.baseOdometerKm = baseKm
-        if hasOdo then
+        if hasOdo and lastSyncedOdoByVehicle[activeVehicle] ~= baseKm then
+            lastSyncedOdoByVehicle[activeVehicle] = baseKm
             sessionKmByVehicle[activeVehicle] = 0
         end
+    end
+end
+
+local function onActiveVehicleDestroy()
+    if source then
+        sessionKmByVehicle[source] = nil
+        lastSyncedOdoByVehicle[source] = nil
+        MtaSpeedoRpm.clearVehicle(source)
+    end
+    if source == activeVehicle then
+        MtaSpeedoTelemetry.onVehicleExit()
     end
 end
 
 local function unbindActiveVehicle()
     if boundVehicle and isElement(boundVehicle) then
         removeEventHandler("onClientElementDataChange", boundVehicle, onActiveVehicleDataChange)
+        removeEventHandler("onClientElementDestroy", boundVehicle, onActiveVehicleDestroy)
     end
     boundVehicle = nil
 end
@@ -217,8 +261,9 @@ local function bindActiveVehicle(vehicle)
         return
     end
     unbindActiveVehicle()
-    if isElement(vehicle) then
+    if isVehicleElement(vehicle) then
         addEventHandler("onClientElementDataChange", vehicle, onActiveVehicleDataChange, false)
+        addEventHandler("onClientElementDestroy", vehicle, onActiveVehicleDestroy, false)
         boundVehicle = vehicle
     end
 end
@@ -249,61 +294,63 @@ local function onLocalPlayerDataChange(key, _, newVal)
     end
 end
 
-local function computeRawSpeedAndKinematics(vehicle, isCompact)
-    if not isElement(vehicle) then
+local function computeRawSpeedAndKinematics(vehicle, category)
+    if not isVehicleElement(vehicle) then
         return 0, 0, 0, 0
     end
     local vx, vy, vz = getElementVelocity(vehicle)
     if not vx then
         return 0, 0, 0, 0
     end
-    if isCompact == nil then
+    if category == nil then
         local model = getElementModel(vehicle)
         local vType = getVehicleType(vehicle)
-        local category = MtaSpeedoProfile.classify(model, vType)
-        isCompact = (category == "bicycle")
+        category = MtaSpeedoProfile.classify(model, vType)
     end
     local hudCfg = MtaSpeedoConfig.HUD or {}
-    local factor = isCompact and (hudCfg.bicycleSpeedFactor or 88.0) or (hudCfg.speedUnitFactor or 187.5)
-    local speedKmh = sqrt(vx * vx + vy * vy + vz * vz) * factor
-    return speedKmh, vx, vy, vz
+    local factor = (category == "bicycle") and (hudCfg.bicycleSpeedFactor or 88.0) or (hudCfg.speedUnitFactor or 187.5)
+    local speedSq = (category == "air") and (vx * vx + vy * vy + vz * vz) or (vx * vx + vy * vy)
+    return sqrt(speedSq) * factor, vx, vy, vz
 end
 
-local function computeForwardDot(vehicle, vx, vy)
-    local _, _, rz = getElementRotation(vehicle)
-    local r = rad(rz or 0)
-    local fwdX = -sin(r)
-    local fwdY = cos(r)
-    local degHeading = (360 - (rz or 0)) % 360
-    if degHeading < 0 then
-        degHeading = degHeading + 360
+local function computeForwardDot(vehicle, vx, vy, vz)
+    local m = getElementMatrix(vehicle)
+    if not m then
+        return 0, 0
     end
-    return (vx * fwdX + vy * fwdY), floor(degHeading + 0.5) % 360
+    local fwdX = m[2][1]
+    local fwdY = m[2][2]
+    local fwdZ = m[2][3]
+    local fwdDot = vx * fwdX + vy * fwdY + vz * fwdZ
+    local headingDeg = floor((deg(atan2(fwdX, fwdY)) % 360) + 0.5) % 360
+    return fwdDot, headingDeg
 end
 
 local function updateSessionDistanceAndAltitude(vehicle)
-    local vx, vy, vz = getElementPosition(vehicle)
-    if not vx then
-        return 0, 0
+    local px, py, pz = getElementPosition(vehicle)
+    if not px then
+        return vehicleDataCache.baseOdometerKm + (sessionKmByVehicle[vehicle] or 0), 0
     end
     if not lastPosX then
-        lastPosX, lastPosY, lastPosZ = vx, vy, vz
-        return vehicleDataCache.baseOdometerKm + (sessionKmByVehicle[vehicle] or 0), max(0, floor(vz + 0.5))
+        lastPosX, lastPosY, lastPosZ = px, py, pz
+        return vehicleDataCache.baseOdometerKm + (sessionKmByVehicle[vehicle] or 0), max(0, floor(pz + 0.5))
     end
-    local dx = vx - lastPosX
-    local dy = vy - lastPosY
-    local dz = vz - lastPosZ
+    local dx = px - lastPosX
+    local dy = py - lastPosY
+    local dz = pz - lastPosZ
     local distSq = dx * dx + dy * dy + dz * dz
-    if distSq > 0.0025 and distSq < 7225 then
+    if distSq >= TELEPORT_STEP_SQ then
+        lastPosX, lastPosY, lastPosZ = px, py, pz
+    elseif distSq >= MIN_ODO_STEP_SQ then
         sessionKmByVehicle[vehicle] = (sessionKmByVehicle[vehicle] or 0) + (sqrt(distSq) / 1000.0)
+        lastPosX, lastPosY, lastPosZ = px, py, pz
     end
-    lastPosX, lastPosY, lastPosZ = vx, vy, vz
-    return vehicleDataCache.baseOdometerKm + (sessionKmByVehicle[vehicle] or 0), max(0, floor(vz + 0.5))
+    return vehicleDataCache.baseOdometerKm + (sessionKmByVehicle[vehicle] or 0), max(0, floor(pz + 0.5))
 end
 
 local function refreshEngineHealth(vehicle, hudCfg)
-    local rawHealth = MtaSpeedoUi.clamp(tonumber(getElementHealth(vehicle)) or 1000, 250, 1000)
-    local enginePct = floor(MtaSpeedoUi.clamp((rawHealth - 250) / 7.5, 0, 100) + 0.5)
+    local rawHealth = MtaSpeedoUi.clamp(tonumber(getElementHealth(vehicle)) or 1000, MIN_VEHICLE_HEALTH, 1000)
+    local enginePct = floor(MtaSpeedoUi.clamp((rawHealth - MIN_VEHICLE_HEALTH) / VEHICLE_HEALTH_SPAN, 0, 100) + 0.5)
     telemetryData.enginePct = enginePct
     telemetryData.engineTone = MtaSpeedoProfile.resolveThresholdTone(enginePct, hudCfg.engineCriticalPct or 25, hudCfg.engineWarnPct or 55)
 end
@@ -356,25 +403,38 @@ local function resolveLightsState(vehicle, engineOn)
     if hudCfg.inferAutoLights == false or not engineOn then
         return false
     end
+    local startH = hudCfg.autoLightsStartHour or 20
+    local endH = hudCfg.autoLightsEndHour or 6
     local hour = getTime()
-    return hour >= 20 or hour < 6
+    if startH > endH then
+        return hour >= startH or hour < endH
+    end
+    return hour >= startH and hour < endH
 end
 
 local function refreshVehicleSwitches(vehicle, engineOn)
     telemetryData.lightsOn = resolveLightsState(vehicle, engineOn)
     telemetryData.locked = isVehicleLocked(vehicle) or vehicleDataCache.customLocked
     if telemetryData.hasWindows and type(isVehicleWindowOpen) == "function" then
-        telemetryData.windowOpen = isVehicleWindowOpen(vehicle, 4) or isVehicleWindowOpen(vehicle, 2)
+        telemetryData.windowOpen = isVehicleWindowOpen(vehicle, 4)
+            or isVehicleWindowOpen(vehicle, 2)
+            or isVehicleWindowOpen(vehicle, 5)
+            or isVehicleWindowOpen(vehicle, 3)
         return
     end
     telemetryData.windowOpen = false
 end
 
 local function refreshMechanicalTelemetry(vehicle, engineOn, now)
-    if (now - lastMechTick) < MECH_SAMPLE_INTERVAL_MS then
+    if lastMechTick > 0 and now >= lastMechTick and (now - lastMechTick) < MECH_SAMPLE_INTERVAL_MS then
         return
     end
     lastMechTick = now
+    local model = getElementModel(vehicle)
+    if model ~= telemetryData.model then
+        local vType = getVehicleType(vehicle) or "Automobile"
+        MtaSpeedoProfile.populateCapabilities(model, vType, telemetryData)
+    end
     local hudCfg = MtaSpeedoConfig.HUD or {}
     refreshEngineHealth(vehicle, hudCfg)
     refreshNitroState(vehicle)
@@ -404,7 +464,7 @@ end
 
 function MtaSpeedoTelemetry.sample(vehicle, now)
     now = now or getTickCount()
-    local dt = (lastSampleTick > 0) and min(0.15, (now - lastSampleTick) / 1000.0) or 0.016
+    local dt = (lastSampleTick > 0 and now >= lastSampleTick) and min(0.15, (now - lastSampleTick) / 1000.0) or 0.016
     lastSampleTick = now
 
     if vehicle ~= activeVehicle then
@@ -413,12 +473,12 @@ function MtaSpeedoTelemetry.sample(vehicle, now)
 
     local category = telemetryData.category
     local isCompact = telemetryData.isCompact
-    local speedKmh, vx, vy, vz = computeRawSpeedAndKinematics(vehicle, isCompact)
-    local fwdDot, headingDeg = computeForwardDot(vehicle, vx, vy)
+    local speedKmh, vx, vy, vz = computeRawSpeedAndKinematics(vehicle, category)
+    local fwdDot, headingDeg = computeForwardDot(vehicle, vx, vy, vz)
     local rawGear = getVehicleCurrentGear(vehicle) or 0
     local engineOn = isCompact or (getVehicleEngineState(vehicle) == true)
 
-    local rpm, rpmRatio = MtaSpeedoRpm.sample(vehicle, category, speedKmh, fwdDot, vz, rawGear, engineOn, dt, now)
+    local rpm, rpmRatio, driverHandbrake = MtaSpeedoRpm.sample(vehicle, category, speedKmh, fwdDot, vz, rawGear, engineOn, dt, now)
 
     refreshMechanicalTelemetry(vehicle, engineOn, now)
 
@@ -431,7 +491,7 @@ function MtaSpeedoTelemetry.sample(vehicle, now)
     telemetryData.speedKmh = floor(speedKmh + 0.5)
     telemetryData.knots = floor(speedKmh * knotsFactor + 0.5)
     telemetryData.altitudeM = altM
-    telemetryData.verticalSpeedMps = (vz or 0) * 50.0
+    telemetryData.verticalSpeedMps = (vz or 0) * MTA_VEL_TO_MPS
     telemetryData.headingDeg = headingDeg
     telemetryData.rpm = floor(rpm + 0.5)
     telemetryData.rpmRatio = rpmRatio
@@ -441,7 +501,7 @@ function MtaSpeedoTelemetry.sample(vehicle, now)
     telemetryData.fuelPct = fuelPct
     telemetryData.fuelTone = MtaSpeedoProfile.resolveThresholdTone(fuelPct, hudCfg.lowFuelCriticalPct or 12, hudCfg.lowFuelWarnPct or 25)
     telemetryData.seatbeltFastened = telemetryData.seatbeltSupported and playerFlags.seatbelt or false
-    telemetryData.handbrake = vehicleDataCache.handbrake or isElementFrozen(vehicle) or MtaSpeedoRpm.isDriverHandbrakePressed(vehicle)
+    telemetryData.handbrake = vehicleDataCache.handbrake or isElementFrozen(vehicle) or (telemetryData.hasHandbrakeControl and driverHandbrake or false)
     telemetryData.turnLeft = telemetryData.hasTurnSignals and vehicleDataCache.turnLeft or false
     telemetryData.turnRight = telemetryData.hasTurnSignals and vehicleDataCache.turnRight or false
     telemetryData.odometerKm = odoKm
@@ -449,19 +509,35 @@ function MtaSpeedoTelemetry.sample(vehicle, now)
     return telemetryData
 end
 
+function MtaSpeedoTelemetry.syncInitialState()
+    if initialSynced then
+        return
+    end
+    initialSynced = true
+    syncPlayerFlagsFromData()
+    local veh = getPedOccupiedVehicle(localPlayer)
+    if isVehicleElement(veh) and not MtaSpeedoTelemetry.isVehicleHidden(veh) then
+        onVehicleChanged(veh)
+    end
+end
+
 function getVehicleSpeed(veh)
-    local target = isElement(veh) and veh or getPedOccupiedVehicle(localPlayer)
-    local speedKmh = computeRawSpeedAndKinematics(target)
+    local target = (veh == nil or veh == false) and getPedOccupiedVehicle(localPlayer) or veh
+    if not isVehicleElement(target) then
+        return 0
+    end
+    local cat = (target == activeVehicle) and telemetryData.category or nil
+    local speedKmh = computeRawSpeedAndKinematics(target, cat)
     return floor(speedKmh + 0.5)
 end
 
 function getVehicleRPM(veh)
-    local currentVeh = getPedOccupiedVehicle(localPlayer)
-    local target = isElement(veh) and veh or currentVeh
-    if not isElement(target) then
+    local target = (veh == nil or veh == false) and getPedOccupiedVehicle(localPlayer) or veh
+    if not isVehicleElement(target) then
         return 0
     end
-    if target == activeVehicle and (getTickCount() - lastSampleTick) < 120 then
+    local now = getTickCount()
+    if target == activeVehicle and lastSampleTick > 0 and now >= lastSampleTick and (now - lastSampleTick) < 120 then
         local cachedRpm = MtaSpeedoRpm.getSmoothed(target)
         if cachedRpm then
             return floor(cachedRpm + 0.5)
@@ -470,30 +546,12 @@ function getVehicleRPM(veh)
     local model = getElementModel(target)
     local vType = getVehicleType(target) or "Automobile"
     local category = MtaSpeedoProfile.classify(model, vType)
-    local speedKmh, vx, vy, vz = computeRawSpeedAndKinematics(target, category == "bicycle")
-    local fwdDot = computeForwardDot(target, vx, vy)
+    local speedKmh, vx, vy, vz = computeRawSpeedAndKinematics(target, category)
+    local fwdDot = computeForwardDot(target, vx, vy, vz)
     local rawGear = getVehicleCurrentGear(target) or 0
-    local engineOn = getVehicleEngineState(target) == true
-    return floor(MtaSpeedoRpm.estimate(target, category, speedKmh, fwdDot, vz, rawGear, engineOn, getTickCount()) + 0.5)
+    local engineOn = (category == "bicycle") or (getVehicleEngineState(target) == true)
+    return floor(MtaSpeedoRpm.estimate(target, category, speedKmh, fwdDot, vz, rawGear, engineOn, now) + 0.5)
 end
 
 addEventHandler("onClientElementDataChange", localPlayer, onLocalPlayerDataChange, false)
-
-addEventHandler("onClientResourceStart", resourceRoot, function()
-    syncPlayerFlagsFromData()
-    local veh = getPedOccupiedVehicle(localPlayer)
-    if isElement(veh) then
-        onVehicleChanged(veh)
-    end
-end)
-
-addEventHandler("onClientElementDestroy", root, function()
-    if not source then
-        return
-    end
-    sessionKmByVehicle[source] = nil
-    MtaSpeedoRpm.clearVehicle(source)
-    if source == activeVehicle then
-        MtaSpeedoTelemetry.onVehicleExit()
-    end
-end)
+addEventHandler("onClientResourceStart", resourceRoot, MtaSpeedoTelemetry.syncInitialState)

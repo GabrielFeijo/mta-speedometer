@@ -1,34 +1,46 @@
 MtaSpeedoRpm = {}
 
+local abs = math.abs
 local max = math.max
 local min = math.min
 local sin = math.sin
 local exp = math.exp
 
 local HANDLING_REFRESH_MS = 2000
+local MIN_TOP_KMH = 35
+local HANDLING_TOP_FACTOR = 0.96
+local REVERSE_DOT_THRESHOLD = -0.015
+local AIRBORNE_FREE_REV_SEC = 0.18
 
-local DEFAULT_GEAR_RATIOS = {
-    [1] = 0.24,
-    [2] = 0.45,
-    [3] = 0.67,
-    [4] = 0.86,
-    [5] = 1.04,
-    [6] = 1.18,
-}
-
-local MIN_GEAR_SPAN_KMH = {
-    [1] = 52,
-    [2] = 50,
-    [3] = 56,
-    [4] = 62,
-    [5] = 78,
-    [6] = 85,
+local GEAR_CURVES = {
+    [1] = { 1.00 },
+    [2] = { 0.54, 1.00 },
+    [3] = { 0.38, 0.70, 1.00 },
+    [4] = { 0.30, 0.55, 0.79, 1.00 },
+    [5] = { 0.27, 0.48, 0.68, 0.85, 1.00 },
+    [6] = { 0.23, 0.41, 0.58, 0.73, 0.87, 1.00 },
 }
 
 local stateByVehicle = setmetatable({}, { __mode = "k" })
+local scratchBaseTops = {}
+local scratchGearTops = {}
+local scratchLearned = {}
+local scratchState = {
+    topKmh = 200,
+    numGears = 5,
+    lastGear = 0,
+    smoothedRpm = 0,
+    shiftTimer = 0,
+    airTime = 0,
+    startupTimer = 0,
+    wasEngineOn = nil,
+    baseTops = scratchBaseTops,
+    gearTops = scratchGearTops,
+    learned = scratchLearned,
+}
 
 local function readHandlingMetrics(vehicle)
-    local maxVel = 220
+    local maxVel = 200
     local numGears = 5
     if type(getVehicleHandling) == "function" and isElement(vehicle) then
         local h = getVehicleHandling(vehicle)
@@ -37,29 +49,35 @@ local function readHandlingMetrics(vehicle)
             numGears = MtaSpeedoUi.clamp(tonumber(h.numberOfGears) or 5, 1, 6)
         end
     end
-    return max(190, maxVel * 1.22), numGears
+    return max(MIN_TOP_KMH, maxVel * HANDLING_TOP_FACTOR), numGears
 end
 
-local function buildDefaultShiftIn(topKmh)
-    return {
-        [1] = 0,
-        [2] = topKmh * 0.22,
-        [3] = topKmh * 0.42,
-        [4] = topKmh * 0.63,
-        [5] = topKmh * 0.82,
-        [6] = topKmh * 0.96,
-    }
+local function fillGearTops(baseTarget, topsTarget, learnedTarget, topKmh, numGears)
+    local gears = MtaSpeedoUi.clamp(numGears or 5, 1, 6)
+    local curve = GEAR_CURVES[gears] or GEAR_CURVES[5]
+    for g = 1, 6 do
+        local frac = curve[g] or (1.0 + (g - gears) * 0.14)
+        local val = max(12, topKmh * frac)
+        baseTarget[g] = val
+        topsTarget[g] = val
+        if learnedTarget then
+            learnedTarget[g] = nil
+        end
+    end
 end
 
 local function refreshHandlingState(vehicle, st, now)
-    if st.handlingTick and (now - st.handlingTick) < HANDLING_REFRESH_MS then
+    if st.handlingTick and now >= st.handlingTick and (now - st.handlingTick) < HANDLING_REFRESH_MS then
         return st.topKmh, st.numGears
     end
     local topKmh, numGears = readHandlingMetrics(vehicle)
-    st.topKmh = topKmh
-    st.numGears = numGears
+    if abs(topKmh - st.topKmh) > 1.0 or numGears ~= st.numGears then
+        st.topKmh = topKmh
+        st.numGears = numGears
+        fillGearTops(st.baseTops, st.gearTops, st.learned, topKmh, numGears)
+    end
     st.handlingTick = now
-    return topKmh, numGears
+    return st.topKmh, st.numGears
 end
 
 local function getOrCreateState(vehicle, now)
@@ -69,14 +87,23 @@ local function getOrCreateState(vehicle, now)
         return st
     end
     local topKmh, numGears = readHandlingMetrics(vehicle)
+    local baseTops = {}
+    local gearTops = {}
+    local learned = {}
+    fillGearTops(baseTops, gearTops, learned, topKmh, numGears)
     st = {
         topKmh = topKmh,
         numGears = numGears,
         handlingTick = now,
         lastGear = 0,
         smoothedRpm = 0,
-        shiftIn = buildDefaultShiftIn(topKmh),
-        shiftOut = {},
+        shiftTimer = 0,
+        airTime = 0,
+        startupTimer = 0,
+        wasEngineOn = nil,
+        baseTops = baseTops,
+        gearTops = gearTops,
+        learned = learned,
     }
     stateByVehicle[vehicle] = st
     return st
@@ -98,16 +125,6 @@ function MtaSpeedoRpm.isDriverHandbrakePressed(vehicle)
     return isElement(driver) and getPedControlState(driver, "handbrake") == true or false
 end
 
-local function computeIdleOrRevRpm(idleRpm, maxRpm, accel, braking, now)
-    if accel and braking then
-        return maxRpm * 0.74 + sin(now / 45) * 90
-    end
-    if accel then
-        return maxRpm * 0.46
-    end
-    return idleRpm + sin(now / 150) * 28
-end
-
 local function computeAircraftRpm(vehicle, speedKmh, vz, maxRpm, accel, brakeReverse, now)
     local onGround = isVehicleOnGround(vehicle)
     if onGround and speedKmh < 3.0 and not accel then
@@ -116,7 +133,7 @@ local function computeAircraftRpm(vehicle, speedKmh, vz, maxRpm, accel, brakeRev
     local speedFrac = MtaSpeedoUi.clamp(speedKmh / 240.0, 0, 1)
     local climbBoost = MtaSpeedoUi.clamp((vz or 0) * 1.4, -0.08, 0.16)
     local throttleBoost = accel and 0.14 or (brakeReverse and -0.08 or 0.0)
-    local loadFrac = MtaSpeedoUi.clamp(0.62 + speedFrac * 0.22 + climbBoost + throttleBoost, 0.36, 0.94)
+    local loadFrac = MtaSpeedoUi.clamp(0.62 + speedFrac * 0.26 + climbBoost + throttleBoost, 0.36, 0.98)
     return maxRpm * loadFrac + sin(now / 70) * 30
 end
 
@@ -125,127 +142,221 @@ local function computeMarineRpm(speedKmh, idleRpm, maxRpm, accel, brakeReverse, 
         return idleRpm + sin(now / 140) * 25
     end
     local speedFrac = MtaSpeedoUi.clamp(speedKmh / 145.0, 0, 1)
-    local throttleBoost = (accel or brakeReverse) and 0.16 or -0.06
-    local loadFrac = MtaSpeedoUi.clamp(0.24 + (speedFrac ^ 0.82) * 0.62 + throttleBoost, 0.14, 0.93)
+    local throttleBoost = (accel or brakeReverse) and 0.18 or -0.06
+    local loadFrac = MtaSpeedoUi.clamp(0.24 + (speedFrac ^ 0.82) * 0.64 + throttleBoost, 0.14, 0.97)
     return idleRpm + (maxRpm - idleRpm) * loadFrac + sin(now / 65) * 24
 end
 
-local function updateShiftLearning(st, effectiveGear, speedKmh, idleRpm, maxRpm)
-    if effectiveGear == st.lastGear then
+local function calibrateUpshift(st, prevGear, nextGear, speedKmh)
+    if nextGear ~= (prevGear + 1) or prevGear < 1 or prevGear >= st.numGears or speedKmh < 8 then
         return
     end
-    if effectiveGear > st.lastGear and st.lastGear >= 1 and speedKmh > 10 then
-        st.shiftOut[st.lastGear] = max(st.shiftOut[st.lastGear] or 0, speedKmh)
-        st.shiftIn[effectiveGear] = speedKmh
-        st.smoothedRpm = min(st.smoothedRpm, idleRpm + (maxRpm - idleRpm) * 0.42)
-        st.lastGear = effectiveGear
-        return
+    local minBound = max(10, st.topKmh * 0.10)
+    local maxBound = st.topKmh * 1.25
+    local clampedSpd = MtaSpeedoUi.clamp(speedKmh, minBound, maxBound)
+    if st.learned[prevGear] then
+        st.gearTops[prevGear] = st.gearTops[prevGear] * 0.35 + clampedSpd * 0.65
+    else
+        st.gearTops[prevGear] = clampedSpd
+        st.learned[prevGear] = true
     end
-    if effectiveGear < st.lastGear and effectiveGear >= 1 then
-        if st.shiftIn[effectiveGear] and speedKmh < st.shiftIn[effectiveGear] then
-            st.shiftIn[effectiveGear] = max(0, speedKmh * 0.75)
+    local ratioScale = st.gearTops[prevGear] / max(10, st.baseTops[prevGear])
+    for g = prevGear + 1, 6 do
+        if not st.learned[g] then
+            st.gearTops[g] = max(st.gearTops[g - 1] * 1.14, st.baseTops[g] * ratioScale)
+        elseif st.gearTops[g] < st.gearTops[g - 1] * 1.12 then
+            st.gearTops[g] = st.gearTops[g - 1] * 1.12
         end
     end
-    st.lastGear = effectiveGear
 end
 
-local function computeTargetRpm(vehicle, st, category, speedKmh, fwdDot, vz, gearNum, engineOn, now, allowLearning)
-    if not engineOn or category == "bicycle" then
-        return 0
+local function computeGroundRpm(st, category, speedKmh, fwdDot, gearNum, onGround, accel, brakeReverse, handbrake, hudCfg, now, allowLearning)
+    local rawIdle = hudCfg.idleRpm or 720
+    local idleBase = (category == "moto") and (rawIdle * 1.35) or rawIdle
+    local maxRpm = max(1, hudCfg.maxRpm or 9000)
+    local redlineRatio = MtaSpeedoUi.clamp(hudCfg.redlineRatio or 0.88, 0.70, 0.94)
+    local shiftRpm = maxRpm * min(0.94, redlineRatio + 0.02)
+    local limiterLow = maxRpm * min(0.96, redlineRatio + 0.065)
+    local limiterHigh = maxRpm * 0.985
+
+    local organicIdle = idleBase + sin(now / 165) * 14 + sin(now / 73) * 8
+    local flare = (st.startupTimer > 0) and ((st.startupTimer / 0.45) * 850) or 0
+
+    local rawGear = tonumber(gearNum) or 0
+    local isReversing = (rawGear == 0 and fwdDot < REVERSE_DOT_THRESHOLD)
+
+    if speedKmh < 1.5 or (rawGear == 0 and not isReversing) then
+        if allowLearning then
+            st.lastGear = (rawGear >= 1 and speedKmh >= 1.5) and MtaSpeedoUi.clamp(rawGear, 1, 6) or 0
+        end
+        if accel and (brakeReverse or handbrake) then
+            local pulse = ((now % 76) < 38) and 180 or -180
+            return maxRpm * 0.82 + pulse, false
+        end
+        if accel then
+            return idleBase + (maxRpm - idleBase) * 0.46, false
+        end
+        if brakeReverse then
+            return idleBase + (maxRpm - idleBase) * 0.14, false
+        end
+        return organicIdle + flare, false
+    end
+
+    if isReversing then
+        if allowLearning then
+            st.lastGear = 0
+        end
+        local reverseTop = max(24, min(55, st.topKmh * 0.25))
+        local revWheelRpm = (speedKmh / reverseTop) * (maxRpm * 0.82)
+        if brakeReverse then
+            return MtaSpeedoUi.clamp(max(idleBase + 750, revWheelRpm + 140), idleBase, maxRpm * 0.90), false
+        end
+        return max(idleBase + 40, revWheelRpm - 140), false
+    end
+
+    local effectiveGear = MtaSpeedoUi.clamp(rawGear, 1, 6)
+    local isUpshift = false
+    if allowLearning then
+        local prevGear = st.lastGear
+        if effectiveGear > prevGear and prevGear >= 1 then
+            isUpshift = true
+            if accel and onGround then
+                calibrateUpshift(st, prevGear, effectiveGear, speedKmh)
+            end
+        end
+        st.lastGear = effectiveGear
+    end
+
+    if st.airTime >= AIRBORNE_FREE_REV_SEC then
+        if accel then
+            return ((now % 76) < 38) and limiterHigh or limiterLow, isUpshift
+        end
+        return organicIdle, isUpshift
+    end
+
+    local gearTop = st.gearTops[effectiveGear] or st.topKmh
+    local wheelRpm = (speedKmh / max(10, gearTop)) * shiftRpm
+
+    if accel then
+        if speedKmh < 10 and (brakeReverse or handbrake) then
+            local pulse = ((now % 76) < 38) and 180 or -180
+            return maxRpm * 0.82 + pulse, isUpshift
+        end
+        local rpm
+        if effectiveGear == 1 and speedKmh < (gearTop * 0.38) then
+            local zone = max(1, gearTop * 0.38)
+            local slip = 1 - (speedKmh / zone)
+            local clutchFloor = idleBase + 850 + (1 - slip) * 1200
+            rpm = max(clutchFloor, wheelRpm + slip * 680)
+        else
+            rpm = max(idleBase + 160, wheelRpm + 110)
+        end
+        if rpm >= limiterLow then
+            if effectiveGear >= st.numGears or rpm > limiterHigh then
+                return ((now % 76) < 38) and limiterHigh or limiterLow, isUpshift
+            end
+            return limiterHigh, isUpshift
+        end
+        return min(maxRpm, rpm), isUpshift
+    end
+
+    return max(idleBase + 40, wheelRpm - 160), isUpshift
+end
+
+local function computeTargetRpm(vehicle, st, category, speedKmh, fwdDot, vz, gearNum, engineOn, onGround, now, allowLearning)
+    if category == "bicycle" then
+        return 0, false, false
+    end
+
+    local accel, brakeReverse, handbrake = readDriverControls(vehicle)
+    if not engineOn then
+        return 0, false, handbrake
     end
 
     local hudCfg = MtaSpeedoConfig.HUD or {}
     local idleRpm = hudCfg.idleRpm or 720
-    local maxRpm = hudCfg.maxRpm or 9000
-    local accel, brakeReverse, handbrake = readDriverControls(vehicle)
+    local maxRpm = max(1, hudCfg.maxRpm or 9000)
 
     if category == "air" then
-        return computeAircraftRpm(vehicle, speedKmh, vz, maxRpm, accel, brakeReverse, now)
+        return computeAircraftRpm(vehicle, speedKmh, vz, maxRpm, accel, brakeReverse, now), false, handbrake
     end
     if category == "boat" then
-        return computeMarineRpm(speedKmh, idleRpm, maxRpm, accel, brakeReverse, now)
+        return computeMarineRpm(speedKmh, idleRpm, maxRpm, accel, brakeReverse, now), false, handbrake
     end
 
-    if speedKmh < 1.5 then
-        if allowLearning then
-            st.lastGear = 1
-        end
-        return computeIdleOrRevRpm(idleRpm, maxRpm, accel, brakeReverse or handbrake, now)
-    end
-
-    local isReversing = (gearNum == 0 and fwdDot < -0.015)
-    local throttleActive = isReversing and brakeReverse or accel
-    local effectiveGear = MtaSpeedoUi.clamp(tonumber(gearNum) or 1, 1, 6)
-
-    if allowLearning then
-        updateShiftLearning(st, effectiveGear, speedKmh, idleRpm, maxRpm)
-    end
-
-    local topKmh = st.topKmh
-    local numGears = st.numGears
-    local gearFloor = (effectiveGear == 1) and 0 or (st.shiftIn[effectiveGear] or (topKmh * (DEFAULT_GEAR_RATIOS[effectiveGear - 1] or 0.4)))
-    if effectiveGear > 1 and speedKmh < gearFloor then
-        gearFloor = max(0, min(gearFloor, speedKmh - 8))
-    end
-
-    local minSpan = MIN_GEAR_SPAN_KMH[effectiveGear] or 60
-    local defaultCap = topKmh * (DEFAULT_GEAR_RATIOS[effectiveGear] or 1.0)
-    local estCap = max(gearFloor + minSpan, st.shiftOut[effectiveGear] or 0, defaultCap)
-
-    if allowLearning and speedKmh > (estCap - 8) then
-        estCap = speedKmh + max(12, minSpan * 0.28)
-        st.shiftOut[effectiveGear] = estCap
-    elseif speedKmh > (estCap - 8) then
-        estCap = speedKmh + max(12, minSpan * 0.28)
-    end
-
-    local span = max(minSpan * 0.75, estCap - gearFloor)
-    local norm = MtaSpeedoUi.clamp((speedKmh - gearFloor) / span, -0.25, 1.0)
-    local postShiftRpmFrac = (effectiveGear > 1) and 0.40 or 0.12
-    local peakRpmFrac = (effectiveGear < numGears) and 0.88 or 0.92
-
-    local curved = (norm >= 0)
-        and (postShiftRpmFrac + (peakRpmFrac - postShiftRpmFrac) * (norm ^ 0.86))
-        or (postShiftRpmFrac + (norm * 0.45))
-
-    if not throttleActive then
-        curved = max(0.15, curved - 0.10)
-    elseif effectiveGear >= numGears and norm > 0.86 then
-        curved = curved + sin(now / 55) * 0.012
-    end
-
-    return idleRpm + (maxRpm - idleRpm) * MtaSpeedoUi.clamp(curved, 0.12, 0.94)
+    local rpm, isUpshift = computeGroundRpm(st, category, speedKmh, fwdDot, gearNum, onGround, accel, brakeReverse, handbrake, hudCfg, now, allowLearning)
+    return rpm, isUpshift, handbrake
 end
 
 function MtaSpeedoRpm.sample(vehicle, category, speedKmh, fwdDot, vz, gearNum, engineOn, dt, now)
     local st = getOrCreateState(vehicle, now)
-    local targetRpm = computeTargetRpm(vehicle, st, category, speedKmh, fwdDot, vz, gearNum, engineOn, now, true)
-    local alpha = 1.0 - exp(-dt * 14.0)
+
+    if st.wasEngineOn == nil then
+        st.wasEngineOn = engineOn
+    elseif not st.wasEngineOn and engineOn then
+        st.wasEngineOn = true
+        st.startupTimer = 0.45
+    elseif not engineOn then
+        st.wasEngineOn = false
+        st.startupTimer = 0
+    end
+
+    st.startupTimer = max(0, st.startupTimer - dt)
+    st.shiftTimer = max(0, st.shiftTimer - dt)
+
+    local isGroundCat = (category == "auto" or category == "moto" or category == "quad")
+    local onGround = (not isGroundCat) or (isVehicleOnGround(vehicle) == true)
+    if isGroundCat and not onGround and speedKmh > 5 then
+        st.airTime = st.airTime + dt
+    else
+        st.airTime = 0
+    end
+
+    local targetRpm, isUpshift, handbrakePressed = computeTargetRpm(vehicle, st, category, speedKmh, fwdDot, vz, gearNum, engineOn, onGround, now, true)
+    if isUpshift then
+        st.shiftTimer = 0.22
+    end
+
+    local isMoto = (category == "moto")
+    local rate
+    if st.shiftTimer > 0 then
+        rate = isMoto and 21.0 or 17.0
+    elseif targetRpm > st.smoothedRpm then
+        rate = isMoto and 17.0 or 13.0
+    else
+        rate = isMoto and 12.0 or 8.5
+    end
+
+    local alpha = 1.0 - exp(-dt * rate)
     local nextRpm = MtaSpeedoUi.lerp(st.smoothedRpm, targetRpm, alpha)
     if nextRpm < 15 then
         nextRpm = 0
     end
     st.smoothedRpm = nextRpm
-    local maxRpm = (MtaSpeedoConfig.HUD and MtaSpeedoConfig.HUD.maxRpm) or 9000
-    return nextRpm, MtaSpeedoUi.clamp(nextRpm / maxRpm, 0, 1)
+    local maxRpm = max(1, (MtaSpeedoConfig.HUD and MtaSpeedoConfig.HUD.maxRpm) or 9000)
+    return nextRpm, MtaSpeedoUi.clamp(nextRpm / maxRpm, 0, 1), handbrakePressed
 end
 
 function MtaSpeedoRpm.estimate(vehicle, category, speedKmh, fwdDot, vz, gearNum, engineOn, now)
+    local onGround = (category ~= "auto" and category ~= "moto" and category ~= "quad") or (isVehicleOnGround(vehicle) ~= false)
     local st = stateByVehicle[vehicle]
     if st then
         refreshHandlingState(vehicle, st, now)
-        return computeTargetRpm(vehicle, st, category, speedKmh, fwdDot, vz, gearNum, engineOn, now, false)
+        local targetRpm = computeTargetRpm(vehicle, st, category, speedKmh, fwdDot, vz, gearNum, engineOn, onGround, now, false)
+        return targetRpm
     end
     local topKmh, numGears = readHandlingMetrics(vehicle)
-    local tempState = {
-        topKmh = topKmh,
-        numGears = numGears,
-        shiftIn = buildDefaultShiftIn(topKmh),
-        shiftOut = {},
-        lastGear = 0,
-        smoothedRpm = 0,
-    }
-    return computeTargetRpm(vehicle, tempState, category, speedKmh, fwdDot, vz, gearNum, engineOn, now, false)
+    scratchState.topKmh = topKmh
+    scratchState.numGears = numGears
+    scratchState.lastGear = 0
+    scratchState.smoothedRpm = 0
+    scratchState.shiftTimer = 0
+    scratchState.airTime = 0
+    scratchState.startupTimer = 0
+    scratchState.wasEngineOn = engineOn
+    fillGearTops(scratchBaseTops, scratchGearTops, scratchLearned, topKmh, numGears)
+    local targetRpm = computeTargetRpm(vehicle, scratchState, category, speedKmh, fwdDot, vz, gearNum, engineOn, onGround, now, false)
+    return targetRpm
 end
 
 function MtaSpeedoRpm.getSmoothed(vehicle)
@@ -259,6 +370,10 @@ function MtaSpeedoRpm.resetSmoothing(vehicle)
         return
     end
     st.smoothedRpm = 0
+    st.shiftTimer = 0
+    st.airTime = 0
+    st.startupTimer = 0
+    st.wasEngineOn = nil
     st.lastGear = isElement(vehicle) and (getVehicleCurrentGear(vehicle) or 0) or 0
 end
 
