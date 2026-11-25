@@ -1,4 +1,4 @@
-# ⏱️ MTA Garage Night Speedometer (`mta_speedometer`)
+# ⏱️ MTA Speedometer
 
 > Cluster automotivo, aeronáutico e náutico digital 100% vetorial/DX para **MTA:SA Roleplay**, projetado no design system **"Garage Night"** com fontes locais autocontidas, tacômetro linear de 18 células, ciclo de renderização sob demanda (0% de CPU a pé), sincronização multiplayer de vidros e compatibilidade completa de exports.
 
