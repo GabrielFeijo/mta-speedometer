@@ -21,7 +21,7 @@
 ## 🎯 Destaques
 
 - **100% Vetorial, Autocontido & Responsivo**: fontes locais (`Barlow Condensed`, `Inter Tight`, `JetBrains Mono`) sem dependências externas e ícones `assets/icons/*.svg` renderizados via `svgCreate` com reconstrução automática em troca de resolução ou `onClientRestore`.
-- **Zero CPU a Pé (`onClientRender` Sob Demanda)**: o renderer é conectado somente quando o jogador entra em um veículo e desconectado automaticamente após a animação de saída/ocultação, sem listeners globais em `root`.
+- **Zero CPU a Pé (`onClientRender` Sob Demanda)**: o renderer é conectado somente quando o jogador entra em um veículo e desconectado automaticamente após a animação de saída/ocultação, sem listeners globais de telemetria/destruição em `root` (`onClientElementDataChange` e `onClientElementDestroy` escopados apenas no veículo ativo e `localPlayer`).
 - **Tacômetro Linear de 18 Células + Alerta de Motor**: barra progressiva (`ink` → `brass` na faixa de torque → `signal` `#D9482F` no redline), leitura exclusiva dos controles do motorista, suporte correto à marcha ré e aviso `MOTOR DESLIGADO · [J] LIGAR`.
 - **Velocidade Tabular Bicolor & Caixa de Modo/Marcha**: leitura de 3 dígitos com zeros à esquerda atenuados (`inkFaint`), marcha/modo em destaque (`R`/`REV` em `signal`, `N`/`GND`/`OFF` em `inkDim`, `1..6`/`HOV`/`FWD`/`DN` em `brass`, `FLT`/`UP` em `ok`) e hodômetro sem dupla contagem com o servidor.
 - **Layouts Adaptativos para Todos os Veículos do GTA:SA**:
@@ -29,7 +29,7 @@
   - **Motos (`moto`) e Quadriciclos (`quad`)**: diagrama vertical de **2 rodas em linha** nas motos e trilho inferior enxuto de **6 slots úteis**.
   - **Helicópteros e Aviões (`air`)**: tacômetro de rotor/turbina (`0000 ROT`), modo de voo (`GND`, `HOV`, `FLT`) ou trem de pouso retrátil (`DN`/`UP`), **proa magnética**, **altímetro**, **variômetro vetorial** e trilho com Cinto (`[X]`).
   - **Embarcações (`boat`)**: caixa de propulsão naval (`N`, `FWD`, `REV`), velocidade em **`KM/H` e nós náuticos (`KT`)**, proa (`000°`) e distância navegada.
-  - **Bicicletas (`bicycle`)**: modo compacto automático (`176×62px`) em `BMX`, `Bike` e `Mountain Bike`.
+  - **Bicicletas (`bicycle`)**: modo compacto automático (`188×62px`) em `BMX`, `Bike` e `Mountain Bike`.
 - **Sincronização Multiplayer de `/janela`**: controle autoritativo server-side com anti-spam, persistência no stream-in e áudio 3D anexado ao veículo para todos os jogadores próximos.
 
 ---
@@ -57,7 +57,7 @@
 mta_speedometer/
 ├── assets/
 │   ├── fonts/                 # Barlow Condensed, Inter Tight e JetBrains Mono (OFL)
-│   ├── icons/                 # 8 ícones automotivos SVG vetoriais (24x24)
+│   ├── icons/                 # 9 ícones automotivos SVG vetoriais (24x24)
 │   └── sounds/                # Som 3D de acionamento dos vidros (window.mp3)
 ├── client/
 │   ├── theme.lua              # Paleta RGB gerada por design/build-tokens.mjs

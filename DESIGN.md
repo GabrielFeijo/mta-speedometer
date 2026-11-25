@@ -30,6 +30,7 @@ Generates [`client/theme.lua`](client/theme.lua) (`MtaSpeedoTheme`). **Do not ed
 ## Typography
 | Font | File | Usage |
 | :--- | :--- | :--- |
-| **Barlow Condensed SemiBold** | `assets/fonts/display.ttf` | 3-digit speed readout and gear box |
+| **Barlow Condensed SemiBold** | `assets/fonts/display.ttf` | 3-digit speed readout and single-character gear box |
+| **Barlow Condensed Medium** | `assets/fonts/display-medium.ttf` | Multi-character mode badges (`FLT`, `FWD`, `REV`, `GND`, `HOV`, `OFF`) |
 | **Inter Tight** | `assets/fonts/ui.ttf` | Meter labels (`Comb.`, `Motor`, `Nitro`) and engine-off notice |
 | **JetBrains Mono** | `assets/fonts/mono.ttf` | Numeric RPM (`4850 RPM`), odometer (`KM`), and percentages |

@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { renderThemeLua } from './build-tokens.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const failures = [];
@@ -33,39 +34,34 @@ function walkFiles(dirRel = '') {
 }
 
 function verifyTokenSync() {
-  const t = JSON.parse(readUtf8('design/tokens.json'));
-  const hexRe = /^#[0-9a-fA-F]{6}$/;
-  const rgb = (hex) => {
-    if (typeof hex !== 'string' || !hexRe.test(hex)) {
-      throw new Error(`Invalid hex token: ${String(hex)}`);
+  try {
+    const tokens = JSON.parse(readUtf8('design/tokens.json'));
+    const expected = renderThemeLua(tokens).replace(/\r\n/g, '\n');
+    const actual = readUtf8('client/theme.lua');
+    if (actual !== expected) {
+      fail('tokens', 'client/theme.lua is out of sync with design/tokens.json');
     }
-    const h = hex.slice(1);
-    return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
-  };
-  let expected = 'MtaSpeedoTheme = {\n    color = {\n';
-  for (const [k, v] of Object.entries(t.color)) {
-    expected += `        ${k} = { ${rgb(v).join(', ')} },\n`;
-  }
-  expected += '    },\n    hud = {\n';
-  for (const [k, v] of Object.entries(t.hud)) {
-    expected += `        ${k} = ${v},\n`;
-  }
-  expected += '    },\n}\n\n';
-  expected += `function MtaSpeedoTheme.rgba(name, alpha)
-    local c = MtaSpeedoTheme.color[name] or MtaSpeedoTheme.color.ink
-    return tocolor(c[1], c[2], c[3], alpha or 255)
-end
-`;
-  const actual = readUtf8('client/theme.lua');
-  if (actual !== expected) {
-    fail('tokens', 'client/theme.lua is out of sync with design/tokens.json');
+  } catch (err) {
+    fail('tokens', err && err.message ? err.message : String(err));
   }
 }
 
-function verifyManifest() {
+function parseXmlAttrs(tagBody) {
+  const attrs = {};
+  for (const m of tagBody.matchAll(/([A-Za-z0-9:_-]+)\s*=\s*"([^"]*)"/g)) {
+    attrs[m[1]] = m[2];
+  }
+  return attrs;
+}
+
+function verifyManifest(entries) {
   const meta = readUtf8('meta.xml');
-  const scriptSrcs = [...meta.matchAll(/<script\s+[^>]*src="([^"]+)"[^>]*>/g)].map((m) => m[1]);
-  const fileSrcs = [...meta.matchAll(/<file\s+[^>]*src="([^"]+)"[^>]*>/g)].map((m) => m[1]);
+  const scriptEntries = [...meta.matchAll(/<script\s+([^>]*?)\s*\/?>/g)].map((m) => parseXmlAttrs(m[1]));
+  const fileEntries = [...meta.matchAll(/<file\s+([^>]*?)\s*\/?>/g)].map((m) => parseXmlAttrs(m[1]));
+  const exportEntries = [...meta.matchAll(/<export\s+([^>]*?)\s*\/?>/g)].map((m) => parseXmlAttrs(m[1]));
+
+  const scriptSrcs = scriptEntries.map((a) => a.src).filter(Boolean);
+  const fileSrcs = fileEntries.map((a) => a.src).filter(Boolean);
   const allRefs = [...scriptSrcs, ...fileSrcs];
 
   for (const ref of allRefs) {
@@ -103,6 +99,29 @@ function verifyManifest() {
     fail('manifest', `Unexpected script load order in meta.xml: ${scriptSrcs.join(' -> ')}`);
   }
 
+  const declaredScripts = new Set(scriptSrcs);
+  const declaredFiles = new Set(fileSrcs);
+  for (const entry of entries) {
+    if (entry.isDir) {
+      continue;
+    }
+    const normRel = entry.rel.replace(/\\/g, '/');
+    if (normRel.endsWith('.lua')) {
+      if (!declaredScripts.has(normRel)) {
+        fail('manifest', `Orphan Lua script not declared in meta.xml: ${normRel}`);
+      }
+    } else if (/^assets\/(fonts\/.*\.ttf|icons\/.*\.svg|sounds\/.*)$/i.test(normRel)) {
+      if (!declaredFiles.has(normRel)) {
+        fail('manifest', `Orphan runtime asset not declared in meta.xml: ${normRel}`);
+      }
+    }
+  }
+
+  const clientSource = scriptEntries
+    .filter((a) => a.src && (a.type === 'client' || a.type === 'shared') && existsSync(resolve(root, a.src)))
+    .map((a) => readUtf8(a.src))
+    .join('\n');
+
   const requiredExports = [
     'getVehicleSpeed',
     'getVehicleRPM',
@@ -111,9 +130,33 @@ function verifyManifest() {
     'setSpeedoVisible',
   ];
   for (const fn of requiredExports) {
-    const re = new RegExp(`<export\\s+function="${fn}"\\s+type="client"\\s*/>`);
-    if (!re.test(meta)) {
+    const found = exportEntries.some((a) => a.function === fn && a.type === 'client');
+    if (!found) {
       fail('exports', `Missing required client export in meta.xml: ${fn}`);
+    }
+  }
+  for (const exp of exportEntries) {
+    if (exp.type === 'client' && exp.function) {
+      const defRe = new RegExp(`^\\s*function\\s+${exp.function}\\s*\\(`, 'm');
+      if (!defRe.test(clientSource)) {
+        fail('exports', `Declared client export has no implementation: ${exp.function}`);
+      }
+    }
+  }
+
+  if (existsSync(resolve(root, 'client/icons.lua'))) {
+    const iconsLua = readUtf8('client/icons.lua');
+    const registeredPaths = new Set([...iconsLua.matchAll(/"(assets\/icons\/[^"]+\.svg)"/g)].map((m) => m[1]));
+    for (const reg of registeredPaths) {
+      if (!existsSync(resolve(root, reg))) {
+        fail('icons', `Icon registered in client/icons.lua does not exist: ${reg}`);
+      }
+    }
+    for (const entry of entries) {
+      const normRel = entry.rel.replace(/\\/g, '/');
+      if (!entry.isDir && /^assets\/icons\/.*\.svg$/.test(normRel) && !registeredPaths.has(normRel)) {
+        fail('icons', `SVG icon missing from client/icons.lua registry: ${normRel}`);
+      }
     }
   }
 }
@@ -140,9 +183,16 @@ function verifyKebabCase(entries) {
   }
 }
 
-function scanLuaSource(source, stripComments) {
-  let code = '';
+const LUA_KEYWORDS = new Set([
+  'and', 'break', 'do', 'else', 'elseif', 'end', 'false', 'for', 'function',
+  'if', 'in', 'local', 'nil', 'not', 'or', 'repeat', 'return', 'then',
+  'true', 'until', 'while',
+]);
+
+function tokenizeLua(source, normRel) {
+  const tokens = [];
   let i = 0;
+  let line = 1;
   let hasComment = false;
   const n = source.length;
 
@@ -159,27 +209,289 @@ function scanLuaSource(source, stripComments) {
     return source[j] === '[' ? eq : -1;
   };
 
+  const countNewlines = (str) => {
+    let c = 0;
+    for (let k = 0; k < str.length; k++) {
+      if (str[k] === '\n') {
+        c++;
+      }
+    }
+    return c;
+  };
+
   while (i < n) {
     const ch = source[i];
+    if (ch === '\n') {
+      line++;
+      i++;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+
     if (ch === '-' && source[i + 1] === '-') {
       hasComment = true;
       const eq = matchLongBracket(i + 2);
       if (eq >= 0) {
         const close = ']' + '='.repeat(eq) + ']';
-        const end = source.indexOf(close, i + 4 + eq);
-        i = end === -1 ? n : end + close.length;
+        const start = i + 4 + eq;
+        const end = source.indexOf(close, start);
+        if (end === -1) {
+          fail('lua-syntax', `Unclosed long comment in ${normRel}:${line}`);
+          break;
+        }
+        line += countNewlines(source.slice(start, end));
+        i = end + close.length;
       } else {
         const nl = source.indexOf('\n', i + 2);
         i = nl === -1 ? n : nl;
       }
-      if (!stripComments) {
-        code += '--';
-      } else {
-        code += ' ';
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      const startLine = line;
+      i++;
+      let closed = false;
+      while (i < n) {
+        if (source[i] === '\n') {
+          fail('lua-syntax', `Unescaped newline in string literal in ${normRel}:${startLine}`);
+          break;
+        }
+        if (source[i] === '\\') {
+          if (source[i + 1] === '\n') {
+            line++;
+          }
+          i += 2;
+          continue;
+        }
+        if (source[i] === quote) {
+          i++;
+          closed = true;
+          break;
+        }
+        i++;
+      }
+      if (!closed) {
+        fail('lua-syntax', `Unclosed string literal in ${normRel}:${startLine}`);
+      }
+      tokens.push({ type: 'string', value: quote, line: startLine });
+      continue;
+    }
+
+    const eq = matchLongBracket(i);
+    if (eq >= 0) {
+      const close = ']' + '='.repeat(eq) + ']';
+      const start = i + 2 + eq;
+      const startLine = line;
+      const end = source.indexOf(close, start);
+      if (end === -1) {
+        fail('lua-syntax', `Unclosed long string in ${normRel}:${startLine}`);
+        break;
+      }
+      line += countNewlines(source.slice(start, end));
+      i = end + close.length;
+      tokens.push({ type: 'string', value: '[[', line: startLine });
+      continue;
+    }
+
+    if (/[0-9]/.test(ch) || (ch === '.' && /[0-9]/.test(source[i + 1] || ''))) {
+      const numMatch = source.slice(i).match(/^(0[xX][0-9a-fA-F]+|\d*\.?\d+(?:[eE][+-]?\d+)?)/);
+      const val = numMatch ? numMatch[0] : ch;
+      tokens.push({ type: 'number', value: val, line });
+      i += val.length;
+      continue;
+    }
+
+    if (/[A-Za-z_]/.test(ch)) {
+      const idMatch = source.slice(i).match(/^[A-Za-z_][A-Za-z0-9_]*/);
+      const val = idMatch[0];
+      tokens.push({ type: LUA_KEYWORDS.has(val) ? 'keyword' : 'ident', value: val, line });
+      i += val.length;
+      continue;
+    }
+
+    const three = source.slice(i, i + 3);
+    if (three === '...') {
+      tokens.push({ type: 'punct', value: '...', line });
+      i += 3;
+      continue;
+    }
+    const two = source.slice(i, i + 2);
+    if (two === '==' || two === '~=' || two === '<=' || two === '>=' || two === '..') {
+      tokens.push({ type: 'punct', value: two, line });
+      i += 2;
+      continue;
+    }
+
+    tokens.push({ type: 'punct', value: ch, line });
+    i++;
+  }
+
+  return { tokens, hasComment };
+}
+
+function validateLuaTokenStream(tokens, normRel) {
+  const pairs = { '(': ')', '{': '}', '[': ']' };
+  const closers = new Set([')', '}', ']']);
+  const brStack = [];
+  const blockStack = [];
+  const invalidPairs = new Set(['(,', ',)', '{,', ',,', ',;']);
+
+  for (let idx = 0; idx < tokens.length; idx++) {
+    const tok = tokens[idx];
+    const prev = idx > 0 ? tokens[idx - 1] : null;
+    const isFieldKey = prev && prev.type === 'punct' && (prev.value === '.' || prev.value === ':');
+
+    if (prev && prev.type === 'punct' && tok.type === 'punct') {
+      if (prev.value === '=' && tok.value === '=') {
+        fail('lua-syntax', `Unexpected "=" after "=" in ${normRel}:${tok.line}`);
+        return;
+      }
+      if (invalidPairs.has(prev.value + tok.value)) {
+        fail('lua-syntax', `Unexpected "${prev.value}${tok.value}" in ${normRel}:${tok.line}`);
+        return;
+      }
+    }
+
+    if (tok.type === 'punct') {
+      if (pairs[tok.value]) {
+        brStack.push({ close: pairs[tok.value], line: tok.line });
+      } else if (closers.has(tok.value)) {
+        const expected = brStack.pop();
+        if (!expected || expected.close !== tok.value) {
+          fail('lua-syntax', `Mismatched bracket "${tok.value}" in ${normRel}:${tok.line}`);
+          return;
+        }
       }
       continue;
     }
 
+    if (tok.type !== 'keyword' || isFieldKey) {
+      continue;
+    }
+
+    const kw = tok.value;
+    if (kw === 'function') {
+      blockStack.push({ kind: 'function', line: tok.line });
+    } else if (kw === 'if') {
+      blockStack.push({ kind: 'if', expectThen: true, seenElse: false, line: tok.line });
+    } else if (kw === 'then') {
+      const top = blockStack[blockStack.length - 1];
+      if (!top || top.kind !== 'if' || !top.expectThen) {
+        fail('lua-syntax', `Unexpected "then" in ${normRel}:${tok.line}`);
+        return;
+      }
+      top.expectThen = false;
+    } else if (kw === 'elseif') {
+      const top = blockStack[blockStack.length - 1];
+      if (!top || top.kind !== 'if' || top.expectThen || top.seenElse) {
+        fail('lua-syntax', `Unexpected "elseif" in ${normRel}:${tok.line}`);
+        return;
+      }
+      top.expectThen = true;
+    } else if (kw === 'else') {
+      const top = blockStack[blockStack.length - 1];
+      if (!top || top.kind !== 'if' || top.expectThen || top.seenElse) {
+        fail('lua-syntax', `Unexpected "else" in ${normRel}:${tok.line}`);
+        return;
+      }
+      top.seenElse = true;
+    } else if (kw === 'for' || kw === 'while') {
+      blockStack.push({ kind: kw, expectDo: true, line: tok.line });
+    } else if (kw === 'do') {
+      const top = blockStack[blockStack.length - 1];
+      if (top && top.expectDo) {
+        top.expectDo = false;
+      } else {
+        blockStack.push({ kind: 'do', line: tok.line });
+      }
+    } else if (kw === 'repeat') {
+      blockStack.push({ kind: 'repeat', line: tok.line });
+    } else if (kw === 'until') {
+      const top = blockStack.pop();
+      if (!top || top.kind !== 'repeat') {
+        fail('lua-syntax', `Unexpected "until" without "repeat" in ${normRel}:${tok.line}`);
+        return;
+      }
+    } else if (kw === 'end') {
+      const top = blockStack.pop();
+      if (!top || top.kind === 'repeat' || top.expectThen || top.expectDo) {
+        fail('lua-syntax', `Unexpected "end" in ${normRel}:${tok.line}`);
+        return;
+      }
+    }
+  }
+
+  if (brStack.length > 0) {
+    fail('lua-syntax', `Unclosed brackets in ${normRel}: ${brStack.map((b) => b.close).join('')}`);
+  }
+  if (blockStack.length > 0) {
+    fail('lua-syntax', `Unclosed Lua blocks in ${normRel}: ${blockStack.map((b) => b.kind).join(', ')}`);
+  }
+}
+
+function verifyLuaFiles(entries) {
+  const luaFiles = entries.filter((e) => !e.isDir && e.rel.endsWith('.lua'));
+  for (const file of luaFiles) {
+    const normRel = file.rel.replace(/\\/g, '/');
+    const raw = readUtf8(normRel);
+    const allowComments = normRel === 'config.lua';
+    const { tokens, hasComment } = tokenizeLua(raw, normRel);
+
+    if (!allowComments && hasComment) {
+      fail('comments', `Inline Lua comment found in ${normRel}`);
+    }
+    validateLuaTokenStream(tokens, normRel);
+  }
+}
+
+const JS_REGEX_KEYWORDS = new Set([
+  'return', 'case', 'throw', 'typeof', 'in', 'of', 'void',
+  'delete', 'new', 'yield', 'await', 'else',
+]);
+
+function scanMjsForComments(source) {
+  let i = 0;
+  const n = source.length;
+  let lastKind = 'start';
+  let lastWord = '';
+  const templateStack = [];
+
+  const isRegexAllowed = () =>
+    lastKind === 'start' ||
+    lastKind === 'punct' ||
+    (lastKind === 'word' && JS_REGEX_KEYWORDS.has(lastWord));
+
+  const scanTemplateChunk = () => {
+    while (i < n) {
+      const ch = source[i];
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === '`') {
+        i++;
+        lastKind = 'string';
+        lastWord = '';
+        return;
+      }
+      if (ch === '$' && source[i + 1] === '{') {
+        i += 2;
+        templateStack.push(0);
+        lastKind = 'punct';
+        lastWord = '';
+        return;
+      }
+      i++;
+    }
+  };
+
+  while (i < n) {
+    const ch = source[i];
     if (ch === '"' || ch === "'") {
       const quote = ch;
       i++;
@@ -194,60 +506,46 @@ function scanLuaSource(source, stripComments) {
         }
         i++;
       }
-      code += ' "" ';
+      lastKind = 'string';
+      lastWord = '';
       continue;
     }
 
-    const eq = matchLongBracket(i);
-    if (eq >= 0) {
-      const close = ']' + '='.repeat(eq) + ']';
-      const end = source.indexOf(close, i + 2 + eq);
-      i = end === -1 ? n : end + close.length;
-      code += ' "" ';
-      continue;
-    }
-
-    code += ch;
-    i++;
-  }
-
-  return { code, hasComment };
-}
-
-function scanMjsForComments(source) {
-  let i = 0;
-  const n = source.length;
-  let prevNonWs = '';
-
-  const isRegexAllowed = (ch) =>
-    ch === '' || '(=[,;:!&|?{}+-~*/%^<>'.includes(ch);
-
-  while (i < n) {
-    const ch = source[i];
-    if (ch === '"' || ch === "'" || ch === '`') {
-      const quote = ch;
+    if (ch === '`') {
       i++;
-      while (i < n) {
-        if (source[i] === '\\') {
-          i += 2;
-          continue;
-        }
-        if (source[i] === quote) {
-          i++;
-          break;
-        }
-        i++;
-      }
-      prevNonWs = quote;
+      scanTemplateChunk();
       continue;
     }
+
+    if (ch === '{' && templateStack.length > 0) {
+      templateStack[templateStack.length - 1]++;
+      i++;
+      lastKind = 'punct';
+      lastWord = '';
+      continue;
+    }
+
+    if (ch === '}' && templateStack.length > 0) {
+      if (templateStack[templateStack.length - 1] === 0) {
+        templateStack.pop();
+        i++;
+        scanTemplateChunk();
+        continue;
+      }
+      templateStack[templateStack.length - 1]--;
+      i++;
+      lastKind = 'punct';
+      lastWord = '';
+      continue;
+    }
+
     if (ch === '/' && source[i + 1] === '/') {
       return true;
     }
     if (ch === '/' && source[i + 1] === '*') {
       return true;
     }
-    if (ch === '/' && isRegexAllowed(prevNonWs)) {
+    if (ch === '/' && isRegexAllowed()) {
       i++;
       let inClass = false;
       while (i < n) {
@@ -265,87 +563,26 @@ function scanMjsForComments(source) {
         }
         i++;
       }
-      prevNonWs = '/';
+      lastKind = 'regex';
+      lastWord = '';
       continue;
     }
+
+    if (/[A-Za-z_$]/.test(ch)) {
+      const m = source.slice(i).match(/^[A-Za-z_$][A-Za-z0-9_$]*/);
+      lastKind = 'word';
+      lastWord = m[0];
+      i += lastWord.length;
+      continue;
+    }
+
     if (!/\s/.test(ch)) {
-      prevNonWs = ch;
+      lastKind = 'punct';
+      lastWord = ch;
     }
     i++;
   }
   return false;
-}
-
-function verifyLuaFiles(entries) {
-  const luaFiles = entries.filter((e) => !e.isDir && e.rel.endsWith('.lua'));
-  for (const file of luaFiles) {
-    const normRel = file.rel.replace(/\\/g, '/');
-    const raw = readUtf8(normRel);
-    const allowComments = normRel === 'config.lua';
-    const { code, hasComment } = scanLuaSource(raw, true);
-
-    if (!allowComments && hasComment) {
-      fail('comments', `Inline Lua comment found in ${normRel}`);
-    }
-
-    const pairs = { '(': ')', '{': '}', '[': ']' };
-    const closers = new Set([')', '}', ']']);
-    const brStack = [];
-    for (let i = 0; i < code.length; i++) {
-      const ch = code[i];
-      if (pairs[ch]) {
-        brStack.push(pairs[ch]);
-      } else if (closers.has(ch)) {
-        const expected = brStack.pop();
-        if (expected !== ch) {
-          fail('lua-syntax', `Mismatched bracket "${ch}" in ${normRel}`);
-          break;
-        }
-      }
-    }
-    if (brStack.length > 0) {
-      fail('lua-syntax', `Unclosed brackets in ${normRel}: ${brStack.join('')}`);
-    }
-
-    const tokens = code.match(/[A-Za-z_][A-Za-z0-9_]*/g) || [];
-    const blockStack = [];
-    let expectLoopDo = false;
-    for (const tok of tokens) {
-      if (tok === 'function' || tok === 'if') {
-        blockStack.push(tok);
-        expectLoopDo = false;
-      } else if (tok === 'for' || tok === 'while') {
-        blockStack.push(tok);
-        expectLoopDo = true;
-      } else if (tok === 'do') {
-        if (expectLoopDo) {
-          expectLoopDo = false;
-        } else {
-          blockStack.push('do');
-        }
-      } else if (tok === 'repeat') {
-        blockStack.push('repeat');
-        expectLoopDo = false;
-      } else if (tok === 'end') {
-        const top = blockStack.pop();
-        if (!top || top === 'repeat') {
-          fail('lua-syntax', `Unexpected "end" in ${normRel}`);
-          break;
-        }
-        expectLoopDo = false;
-      } else if (tok === 'until') {
-        const top = blockStack.pop();
-        if (top !== 'repeat') {
-          fail('lua-syntax', `Unexpected "until" without "repeat" in ${normRel}`);
-          break;
-        }
-        expectLoopDo = false;
-      }
-    }
-    if (blockStack.length > 0) {
-      fail('lua-syntax', `Unclosed Lua blocks in ${normRel}: ${blockStack.join(', ')}`);
-    }
-  }
 }
 
 function verifyMjsFiles(entries) {
@@ -360,20 +597,49 @@ function verifyMjsFiles(entries) {
 }
 
 function verifyXmlTagBalance(xml, label) {
-  const tagRe = /<\/?([A-Za-z0-9:_-]+)(?:\s[^>]*)?>/g;
   const stack = [];
-  let match;
-  while ((match = tagRe.exec(xml)) !== null) {
-    const full = match[0];
-    const tag = match[1];
-    const selfClosing = full.endsWith('/>');
-    if (full.startsWith('</')) {
+  let i = 0;
+  const n = xml.length;
+  while (i < n) {
+    const lt = xml.indexOf('<', i);
+    if (lt === -1) {
+      break;
+    }
+    if (xml.startsWith('<?', lt)) {
+      const endPi = xml.indexOf('?>', lt + 2);
+      i = endPi === -1 ? n : endPi + 2;
+      continue;
+    }
+    let j = lt + 1;
+    let quote = null;
+    while (j < n) {
+      const c = xml[j];
+      if (quote) {
+        if (c === quote) {
+          quote = null;
+        }
+      } else if (c === '"' || c === "'") {
+        quote = c;
+      } else if (c === '>') {
+        break;
+      }
+      j++;
+    }
+    if (j >= n) {
+      fail('xml', `Unclosed XML tag in ${label}`);
+      return;
+    }
+    const inner = xml.slice(lt + 1, j).trim();
+    i = j + 1;
+    if (inner.startsWith('/')) {
+      const tag = inner.slice(1).trim().split(/\s+/)[0];
       const top = stack.pop();
       if (top !== tag) {
         fail('xml', `Mismatched closing tag </${tag}> in ${label}`);
         return;
       }
-    } else if (!selfClosing) {
+    } else if (!inner.endsWith('/')) {
+      const tag = inner.split(/\s+/)[0];
       stack.push(tag);
     }
   }
@@ -384,6 +650,9 @@ function verifyXmlTagBalance(xml, label) {
 
 function verifySvgAndXml(entries) {
   const meta = readUtf8('meta.xml');
+  if (meta.includes('<!-' + '-')) {
+    fail('comments', 'XML comment found in meta.xml');
+  }
   if (!meta.includes('<meta>') || !meta.includes('</meta>')) {
     fail('xml', 'meta.xml missing root <meta> element');
   }
@@ -405,13 +674,19 @@ function verifySvgAndXml(entries) {
     if (!raw.includes('#FFFFFF')) {
       fail('svg', `Missing #FFFFFF stroke/fill color in ${normRel}`);
     }
+    const hexColors = raw.match(/#[0-9a-fA-F]{3,8}\b/g) || [];
+    for (const hex of hexColors) {
+      if (hex !== '#FFFFFF') {
+        fail('svg', `Non-monochrome hex color ${hex} in ${normRel}`);
+      }
+    }
     verifyXmlTagBalance(raw, normRel);
   }
 }
 
 const entries = walkFiles();
 verifyTokenSync();
-verifyManifest();
+verifyManifest(entries);
 verifyKebabCase(entries);
 verifyLuaFiles(entries);
 verifyMjsFiles(entries);
@@ -426,4 +701,4 @@ if (failures.length > 0) {
 }
 
 const summaryCount = entries.filter((e) => !e.isDir).length;
-console.log(`verify: ok (${summaryCount} files checked across 7 rules, cwd=${relative(process.cwd(), root) || '.'})`);
+console.log(`verify: ok (${summaryCount} files checked across 8 rules, cwd=${relative(process.cwd(), root) || '.'})`);
