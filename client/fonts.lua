@@ -32,26 +32,12 @@ local FONT_SPECS = {
         fallback = "default-bold",
         paths = { "assets/fonts/ui.ttf" },
     },
-    uiReg = {
-        baseSize = 9,
-        minSize = 8,
-        bold = false,
-        fallback = "default",
-        paths = { "assets/fonts/ui.ttf" },
-    },
     uiSm = {
         baseSize = 8,
         minSize = 7,
         bold = false,
         fallback = "default",
         paths = { "assets/fonts/ui.ttf" },
-    },
-    monoMd = {
-        baseSize = 10.5,
-        minSize = 8,
-        bold = false,
-        fallback = "default-bold",
-        paths = { "assets/fonts/mono.ttf" },
     },
     monoSm = {
         baseSize = 8.5,
